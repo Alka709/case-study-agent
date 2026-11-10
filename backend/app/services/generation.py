@@ -1,0 +1,290 @@
+"""Case study generation service.
+
+Generates the full case study from verified project data following
+the Jaarvis case study template.  The LLM receives the full skill
+system prompt plus structured project data and seo config.
+
+Outputs:
+  - Full case study content (Markdown)
+  - SEO metadata
+  - Image briefs
+  - Validation results
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Optional
+
+from app.services.interview_state import INTERVIEW_TOPICS, OPTIONAL_TOPICS
+from app.services.llm_client import chat_completion
+from app.services.seo.seo_service import generate_seo_metadata
+from app.services.validation import validate_case_study
+
+logger = logging.getLogger(__name__)
+
+
+async def generate_case_study(
+    project_data: dict,
+    seo_config: dict,
+    conversation_history: list[dict],
+) -> dict:
+    """Generate a complete, publication-ready case study.
+
+    Returns:
+        {
+            "content": str (Markdown),
+            "sections": dict,
+            "seo_metadata": dict,
+            "image_briefs": list,
+            "validation": dict,
+            "word_count": int,
+        }
+    """
+    # Build SEO metadata
+    seo_metadata = generate_seo_metadata(project_data, seo_config)
+
+    # Build generation prompt
+    system_suffix = _build_generation_prompt(project_data, seo_metadata)
+
+    # Include recent conversation history for context
+    messages = [
+        {
+            "role": "user",
+            "content": "Please generate the complete case study now based on all the information collected.",
+        }
+    ]
+
+    content = await chat_completion(
+        messages=messages,
+        system_suffix=system_suffix,
+        temperature=0.3,
+        max_tokens=3000,
+    )
+
+    # Parse sections from the generated content
+    sections = _parse_sections(content)
+
+    # Generate image briefs
+    image_briefs = _generate_image_briefs(project_data)
+
+    # Run validation
+    draft = {"content": content, "sections": sections}
+    validation = validate_case_study(draft, seo_metadata)
+
+    return {
+        "content": content,
+        "sections": sections,
+        "seo_metadata": seo_metadata,
+        "image_briefs": image_briefs,
+        "validation": {
+            "valid": validation.valid,
+            "warnings": validation.warnings,
+            "errors": validation.errors,
+            "unconfirmed_claims": validation.unconfirmed_claims,
+            "seo_issues": validation.seo_issues,
+        },
+        "word_count": len(content.split()),
+    }
+
+
+async def revise_case_study(
+    current_content: str,
+    revision_instructions: str,
+    project_data: dict,
+    seo_config: dict,
+) -> dict:
+    """Apply user revision instructions to an existing draft.
+
+    Does not restart the interview — works on the existing content only.
+    """
+    seo_metadata = generate_seo_metadata(project_data, seo_config)
+
+    system_suffix = f"""
+You are revising an existing Jaarvis Technologies case study draft.
+Apply ONLY the specific revision instructions provided.
+Do not change sections not mentioned in the revision request.
+Maintain all Jaarvis brand voice rules, Australian English, and [CONFIRM] tags.
+Do not fabricate new information.
+
+Current SEO target keyword: {seo_metadata.get('primary_keyword', 'not set')}
+
+Revision instructions from reviewer: {revision_instructions}
+
+Return the full revised case study in the same Markdown format.
+"""
+
+    messages = [
+        {"role": "user", "content": f"Original draft:\n\n{current_content}"},
+        {"role": "user", "content": f"Please apply these revisions: {revision_instructions}"},
+    ]
+
+    content = await chat_completion(
+        messages=messages,
+        system_suffix=system_suffix,
+        temperature=0.3,
+        max_tokens=3000,
+    )
+
+    sections = _parse_sections(content)
+    draft = {"content": content, "sections": sections}
+    validation = validate_case_study(draft, seo_metadata)
+
+    return {
+        "content": content,
+        "sections": sections,
+        "seo_metadata": seo_metadata,
+        "image_briefs": _generate_image_briefs(project_data),
+        "validation": {
+            "valid": validation.valid,
+            "warnings": validation.warnings,
+            "errors": validation.errors,
+            "unconfirmed_claims": validation.unconfirmed_claims,
+            "seo_issues": validation.seo_issues,
+        },
+        "word_count": len(content.split()),
+    }
+
+
+# -----------------------------------------------------------------
+# Internal helpers
+# -----------------------------------------------------------------
+
+def _build_generation_prompt(project_data: dict, seo_metadata: dict) -> str:
+    """Build the detailed generation system suffix."""
+    # Collect available project fields
+    fields = {
+        k: v
+        for k, v in project_data.items()
+        if not k.startswith("_") and v is not None
+    }
+    evidence = project_data.get("_evidence", {})
+
+    # Format as labelled facts
+    fact_lines = []
+    for field, value in fields.items():
+        ev = evidence.get(field, "unverified")
+        marker = " [CONFIRM]" if ev == "unverified" and field not in OPTIONAL_TOPICS else ""
+        fact_lines.append(f"- {field.replace('_', ' ').title()}: {value}{marker}")
+
+    facts = "\n".join(fact_lines)
+
+    has_discovery_advice = (
+        project_data.get("discovery_advice") is not None
+        and project_data.get("discovery_advice") not in {"__declined__", "none", "n/a"}
+    )
+
+    discovery_instruction = (
+        "INCLUDE the 'Honest Advice' section — discovery advice data is available."
+        if has_discovery_advice
+        else "OMIT the 'Honest Advice' section — no discovery advice was provided."
+    )
+
+    has_testimonial = (
+        project_data.get("client_feedback") is not None
+        and project_data.get("client_feedback") not in {"__declined__", "none", "n/a"}
+    )
+
+    testimonial_instruction = (
+        "INCLUDE the client testimonial/quote from the data."
+        if has_testimonial
+        else "OMIT the client testimonial section. Use: 'Client quote pending review [CONFIRM with client].'"
+    )
+
+    return f"""
+You are generating a complete, publication-ready case study for Jaarvis Technologies.
+Follow the Jaarvis case study template exactly.
+
+## Project Data
+{facts}
+
+## SEO Configuration
+- Primary keyword: {seo_metadata.get('primary_keyword', 'not specified')}
+- Title tag: {seo_metadata.get('title_tag', '')}
+- Meta description: {seo_metadata.get('meta_description', '')}
+- URL slug: {seo_metadata.get('url_slug', '')}
+- Internal links to include: {json.dumps(seo_metadata.get('internal_links', []))}
+
+## Section Instructions
+{discovery_instruction}
+{testimonial_instruction}
+
+## Writing Rules
+- Use Australian English throughout.
+- Brand voice: formal, composed, direct, plain-spoken. No buzzwords.
+- Avoid: cutting-edge, seamless, revolutionary, game-changing, robust, one-stop shop.
+- Use numerals for statistics. Tag unconfirmed numbers with [CONFIRM].
+- Include the primary keyword '{seo_metadata.get('primary_keyword', '')}' in:
+  - The H1 heading
+  - The first 100 words
+  - At least one H2 subheading
+- 800–1,500 words total.
+- Use Markdown formatting with # H1, ## H2, ### H3.
+- Include a Next Steps CTA at the end.
+- Do NOT fabricate testimonials, metrics, ROI figures, timelines or client names.
+
+## Output Format
+Generate the full case study in Markdown, starting with the H1 heading.
+Do not include the SEO metadata block in the main content — that is separate.
+After the case study, add a section ## At-a-Glance with a Markdown table using the sidebar dimensions.
+"""
+
+
+def _parse_sections(content: str) -> dict:
+    """Extract named sections from the Markdown content."""
+    import re
+
+    sections: dict[str, str] = {}
+    # Split on H2 headings
+    parts = re.split(r"^## (.+)$", content, flags=re.MULTILINE)
+
+    if parts:
+        sections["intro"] = parts[0].strip()
+
+    for i in range(1, len(parts) - 1, 2):
+        heading = parts[i].strip().lower().replace(" ", "_")
+        body = parts[i + 1].strip() if i + 1 < len(parts) else ""
+        sections[heading] = body
+
+    return sections
+
+
+def _generate_image_briefs(project_data: dict) -> list[dict]:
+    """Generate image brief recommendations based on project context."""
+    briefs = []
+    client = project_data.get("client_name") or "the client"
+    industry = project_data.get("client_industry") or "business"
+    solution = project_data.get("solution_description") or "the solution"
+
+    # Hero image brief
+    briefs.append({
+        "type": "hero_image",
+        "title": "Editorial Hero Image",
+        "art_direction": (
+            f"Documentary-style photography of an Australian {industry} workplace. "
+            "Natural lighting, clean composition, 16:9 aspect ratio. "
+            "No holographic overlays, glowing circuits, or artificial neon."
+        ),
+        "alt_text": f"Team at {client} working with the {solution} system delivered by Jaarvis Technologies.",
+        "placement": "Page header / Open Graph image",
+        "note": "Illustrative / Concept — replace with actual client photography if available.",
+    })
+
+    # Architecture diagram brief if tech stack is available
+    if project_data.get("tech_stack") or project_data.get("key_functionalities"):
+        tech = project_data.get("tech_stack", "the technology stack")
+        briefs.append({
+            "type": "architecture_diagram",
+            "title": f"{solution[:40]} — Architecture Overview",
+            "description": (
+                f"System flow diagram showing the components of the solution "
+                f"built for {client}. Include: {tech}."
+            ),
+            "format": "Mermaid flowchart or structured diagram",
+            "alt_text": f"Architecture diagram showing {solution} built for {client} by Jaarvis Technologies.",
+            "placement": "Within the Solution & Delivery section",
+            "note": "Illustrative / Concept",
+        })
+
+    return briefs

@@ -1,0 +1,100 @@
+"""Tests for SEO metadata generation and keyword logic."""
+
+import pytest
+from app.services.seo.seo_service import (
+    generate_seo_metadata,
+    _suggest_internal_links,
+    _generate_schema,
+)
+from app.services.interview_state import default_project_data, InterviewStateManager
+
+
+def _make_project(**kwargs):
+    data = default_project_data()
+    for k, v in kwargs.items():
+        InterviewStateManager.set_field(data, k, v)
+    return data
+
+
+# -----------------------------------------------------------------
+# SEO metadata generation
+# -----------------------------------------------------------------
+
+def test_title_tag_length():
+    project = _make_project(client_name="Test Client", client_industry="Logistics")
+    seo_config = {"primary_keyword": "logistics software development"}
+    meta = generate_seo_metadata(project, seo_config)
+    assert len(meta["title_tag"]) <= 65
+    assert len(meta["title_tag"]) >= 10
+
+
+def test_title_tag_includes_jaarvis():
+    project = _make_project(client_name="Acme")
+    meta = generate_seo_metadata(project, {})
+    assert "Jaarvis" in meta["title_tag"]
+
+
+def test_meta_description_length():
+    project = _make_project(
+        client_name="Acme",
+        results_quantitative="40% reduction in processing time",
+    )
+    meta = generate_seo_metadata(project, {"primary_keyword": "erp implementation"})
+    assert len(meta["meta_description"]) <= 155
+
+
+def test_url_slug_format():
+    project = _make_project()
+    meta = generate_seo_metadata(project, {"primary_keyword": "custom software melbourne"})
+    assert meta["url_slug"].startswith("/case-study/")
+    assert " " not in meta["url_slug"]
+    assert meta["url_slug"].endswith("/")
+
+
+def test_url_slug_no_uppercase():
+    project = _make_project()
+    meta = generate_seo_metadata(project, {"primary_keyword": "Custom Software Melbourne"})
+    assert meta["url_slug"] == meta["url_slug"].lower()
+
+
+def test_canonical_url_format():
+    project = _make_project()
+    meta = generate_seo_metadata(project, {"primary_keyword": "erp implementation"})
+    assert meta["canonical_url"].startswith("https://jaarvis.com.au/case-study/")
+
+
+def test_internal_links_at_least_one():
+    project = _make_project(solution_description="custom software system", tech_stack="Python")
+    links = _suggest_internal_links(project)
+    assert len(links) >= 1
+
+
+def test_internal_links_max_four():
+    project = _make_project(
+        solution_description="custom software erp crm ai system",
+        tech_stack="Python SAP",
+    )
+    links = _suggest_internal_links(project)
+    assert len(links) <= 4
+
+
+def test_schema_has_required_fields():
+    schema = _generate_schema("Test Title | Jaarvis Case Study", "Test meta description.", "erp")
+    assert schema["@context"] == "https://schema.org"
+    assert schema["@type"] == "TechArticle"
+    assert schema["author"]["name"] == "Jaarvis Technologies"
+    assert schema["publisher"]["name"] == "Jaarvis Technologies"
+
+
+# -----------------------------------------------------------------
+# Keyword source labelling
+# -----------------------------------------------------------------
+
+def test_no_keyword_planner_fabrication():
+    """The SEO service must never return fabricated volume or difficulty data."""
+    project = _make_project(client_industry="Logistics")
+    seo_config = {}
+    meta = generate_seo_metadata(project, seo_config)
+    # Ensure no search volume or CPC keys in the output
+    for key in ["search_volume", "volume", "cpc", "difficulty", "competition"]:
+        assert key not in meta

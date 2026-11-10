@@ -1,0 +1,170 @@
+"""Tests for case study generation service."""
+
+from __future__ import annotations
+
+import pytest
+from unittest.mock import AsyncMock, patch
+
+from app.services.interview_state import (
+    InterviewStateManager,
+    TopicState,
+    default_interview_progress,
+    default_project_data,
+    INTERVIEW_TOPICS,
+    OPTIONAL_TOPICS,
+)
+
+pytestmark = pytest.mark.asyncio
+
+MOCK_DRAFT = """# Custom Software for Melbourne Logistics Co | Jaarvis Case Study
+
+## At-a-Glance
+
+| Dimension | Detail |
+|---|---|
+| Client | Melbourne Logistics Co |
+| Industry | Logistics |
+| Region | Melbourne, Australia |
+| Hero Services | Custom Software Development |
+| Tech Stack | Python, PostgreSQL, FastAPI |
+| Timeline | 12 weeks |
+
+## Executive Summary
+
+Jaarvis Technologies delivered a custom logistics management system for Melbourne Logistics Co, replacing a manual spreadsheet process and reducing order processing time by 40% [CONFIRM].
+
+## The Challenge
+
+Melbourne Logistics Co managed all inbound and outbound orders through spreadsheets shared across five team members.
+
+## The Solution & Delivery
+
+Jaarvis built a web-based order management system using Python and PostgreSQL.
+
+## Results & Verifiable Impact
+
+Order processing time reduced by 40% [CONFIRM]. The team eliminated duplicate entries.
+
+## Next Steps
+
+Have a similar problem to solve? Talk to us about what you want to achieve.
+"""
+
+
+def _make_full_project():
+    data = default_project_data()
+    mandatory = [t for t in INTERVIEW_TOPICS if t not in OPTIONAL_TOPICS]
+    for topic in mandatory:
+        InterviewStateManager.set_field(data, topic, f"Test value for {topic}")
+    InterviewStateManager.set_field(data, "client_name", "Melbourne Logistics Co")
+    InterviewStateManager.set_field(data, "client_industry", "Logistics")
+    InterviewStateManager.set_field(data, "tech_stack", "Python, PostgreSQL")
+    InterviewStateManager.set_field(data, "results_quantitative", "40% reduction in processing time")
+    return data
+
+
+async def test_generate_returns_content():
+    with patch(
+        "app.services.generation.chat_completion",
+        new_callable=AsyncMock,
+        return_value=MOCK_DRAFT,
+    ):
+        from app.services.generation import generate_case_study
+
+        result = await generate_case_study(
+            project_data=_make_full_project(),
+            seo_config={"primary_keyword": "logistics software melbourne"},
+            conversation_history=[],
+        )
+
+    assert "content" in result
+    assert len(result["content"]) > 100
+    assert "seo_metadata" in result
+    assert "image_briefs" in result
+    assert "validation" in result
+    assert "word_count" in result
+
+
+async def test_generate_includes_seo_metadata():
+    with patch(
+        "app.services.generation.chat_completion",
+        new_callable=AsyncMock,
+        return_value=MOCK_DRAFT,
+    ):
+        from app.services.generation import generate_case_study
+
+        result = await generate_case_study(
+            project_data=_make_full_project(),
+            seo_config={"primary_keyword": "custom logistics software"},
+            conversation_history=[],
+        )
+
+    seo = result["seo_metadata"]
+    assert "title_tag" in seo
+    assert "meta_description" in seo
+    assert "url_slug" in seo
+
+
+async def test_generate_produces_image_briefs():
+    with patch(
+        "app.services.generation.chat_completion",
+        new_callable=AsyncMock,
+        return_value=MOCK_DRAFT,
+    ):
+        from app.services.generation import generate_case_study
+
+        result = await generate_case_study(
+            project_data=_make_full_project(),
+            seo_config={},
+            conversation_history=[],
+        )
+
+    assert isinstance(result["image_briefs"], list)
+    assert len(result["image_briefs"]) >= 1
+    assert any(b["type"] == "hero_image" for b in result["image_briefs"])
+
+
+async def test_revise_does_not_restart_interview():
+    """Revision should update the draft without touching project_data."""
+    original_project = _make_full_project()
+    original_solution = original_project["solution_description"]
+
+    with patch(
+        "app.services.generation.chat_completion",
+        new_callable=AsyncMock,
+        return_value=MOCK_DRAFT.replace("40%", "45%"),
+    ):
+        from app.services.generation import revise_case_study
+
+        result = await revise_case_study(
+            current_content=MOCK_DRAFT,
+            revision_instructions="Update the efficiency figure to 45%.",
+            project_data=original_project,
+            seo_config={},
+        )
+
+    assert "content" in result
+    # Project data must not be modified by revision
+    assert original_project["solution_description"] == original_solution
+
+
+async def test_validation_runs_after_generation():
+    draft_with_banned = MOCK_DRAFT + "\nThis is a cutting-edge seamless solution."
+
+    with patch(
+        "app.services.generation.chat_completion",
+        new_callable=AsyncMock,
+        return_value=draft_with_banned,
+    ):
+        from app.services.generation import generate_case_study
+
+        result = await generate_case_study(
+            project_data=_make_full_project(),
+            seo_config={"primary_keyword": "logistics software"},
+            conversation_history=[],
+        )
+
+    warnings = result["validation"]["warnings"]
+    # The banned words check should catch 'cutting-edge' and 'seamless'
+    banned_warnings = [w for w in warnings if "cutting-edge" in w or "seamless" in w]
+    assert len(banned_warnings) >= 1

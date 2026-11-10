@@ -1,0 +1,190 @@
+"""Tests for case study content validation."""
+
+import pytest
+from app.services.validation import (
+    ValidationResult,
+    validate_case_study,
+    _check_banned_words,
+    _check_australian_english,
+    _check_confirm_tags,
+    _check_seo_metadata,
+    _check_heading_hierarchy,
+    _check_keyword_density,
+)
+
+
+def _make_draft(content: str) -> dict:
+    return {"content": content, "sections": {}}
+
+
+def _make_seo(primary_kw: str = "custom software development", title: str = None, meta: str = None) -> dict:
+    return {
+        "primary_keyword": primary_kw,
+        "title_tag": title or "Custom Software Melbourne | Jaarvis Case Study",
+        "meta_description": meta or (
+            "How Jaarvis Technologies helped a Melbourne logistics firm reduce "
+            "manual order processing by 40%."
+        ),
+    }
+
+
+# -----------------------------------------------------------------
+# Banned words
+# -----------------------------------------------------------------
+
+def test_banned_word_cutting_edge():
+    result = ValidationResult()
+    _check_banned_words("We built a cutting-edge solution.", result)
+    assert any("cutting-edge" in w for w in result.warnings)
+
+
+def test_banned_word_seamless():
+    result = ValidationResult()
+    _check_banned_words("The seamless integration improved operations.", result)
+    assert any("seamless" in w for w in result.warnings)
+
+
+def test_no_banned_words_in_clean_text():
+    result = ValidationResult()
+    _check_banned_words("We built a custom logistics system for the client.", result)
+    assert result.warnings == []
+
+
+# -----------------------------------------------------------------
+# Australian English
+# -----------------------------------------------------------------
+
+def test_us_spelling_realize():
+    result = ValidationResult()
+    _check_australian_english("The client wanted to realize cost savings.", result)
+    assert any("realise" in w for w in result.warnings)
+
+
+def test_us_spelling_optimize():
+    result = ValidationResult()
+    _check_australian_english("We helped optimize their workflow.", result)
+    assert any("optimise" in w for w in result.warnings)
+
+
+def test_au_spelling_no_warnings():
+    result = ValidationResult()
+    _check_australian_english("We helped optimise their workflow.", result)
+    assert result.warnings == []
+
+
+# -----------------------------------------------------------------
+# CONFIRM tags
+# -----------------------------------------------------------------
+
+def test_confirm_tags_detected():
+    result = ValidationResult()
+    _check_confirm_tags("Revenue increased by 42% [CONFIRM] in the first quarter.", result)
+    assert len(result.unconfirmed_claims) == 1
+    assert result.warnings != []
+
+
+def test_no_confirm_tags():
+    result = ValidationResult()
+    _check_confirm_tags("All metrics have been confirmed by the client.", result)
+    assert result.unconfirmed_claims == []
+
+
+# -----------------------------------------------------------------
+# SEO metadata
+# -----------------------------------------------------------------
+
+def test_title_too_short():
+    result = ValidationResult()
+    _check_seo_metadata({"title_tag": "Short", "meta_description": "A" * 140, "primary_keyword": "kw"}, result)
+    assert any("Title" in w for w in result.seo_issues)
+
+
+def test_title_too_long():
+    result = ValidationResult()
+    _check_seo_metadata({"title_tag": "A" * 70, "meta_description": "A" * 140, "primary_keyword": "kw"}, result)
+    assert any("Title" in w for w in result.seo_issues)
+
+
+def test_meta_too_long():
+    result = ValidationResult()
+    _check_seo_metadata({"title_tag": "A" * 55, "meta_description": "A" * 160, "primary_keyword": "kw"}, result)
+    assert any("Meta" in w for w in result.seo_issues)
+
+
+def test_valid_seo_metadata():
+    result = ValidationResult()
+    _check_seo_metadata({
+        "title_tag": "Custom Software Melbourne, Australia | Jaarvis Case Study",
+        "meta_description": (
+            "How Jaarvis Technologies helped a Melbourne logistics firm reduce manual "
+            "order processing by 40 per cent with a custom software solution."
+        ),
+        "primary_keyword": "custom software melbourne",
+    }, result)
+    # Should have no SEO issues for valid lengths (title 57 chars, meta ~149 chars)
+    assert len(result.seo_issues) == 0
+
+
+# -----------------------------------------------------------------
+# Heading hierarchy
+# -----------------------------------------------------------------
+
+def test_multiple_h1():
+    result = ValidationResult()
+    _check_heading_hierarchy("# Title\n\n# Another Title", result)
+    assert any("H1" in w for w in result.warnings)
+
+
+def test_single_h1():
+    result = ValidationResult()
+    _check_heading_hierarchy("# Title\n\n## Section\n\n### Sub", result)
+    assert not any("H1" in w and "Multiple" in w for w in result.warnings)
+
+
+# -----------------------------------------------------------------
+# Keyword density
+# -----------------------------------------------------------------
+
+def test_keyword_stuffing_detected():
+    result = ValidationResult()
+    # 10 occurrences of a 2-word keyword in 100 total words = 20% density
+    text = ("custom software " * 10) + ("other words " * 40)
+    _check_keyword_density(text, "custom software", result)
+    assert any("density" in w for w in result.warnings)
+
+
+def test_acceptable_keyword_density():
+    result = ValidationResult()
+    # 2 occurrences in 200 words = 1% density
+    text = "custom software " + ("other content words " * 99)
+    _check_keyword_density(text, "custom software", result)
+    assert not any("density" in w for w in result.warnings)
+
+
+# -----------------------------------------------------------------
+# Full validation integration
+# -----------------------------------------------------------------
+
+def test_full_validation_clean_draft():
+    draft = _make_draft(
+        "# Custom Software Delivery | Jaarvis Case Study\n\n"
+        "## Executive Summary\n\n"
+        "Jaarvis Technologies helped Melbourne Logistics Co reduce manual order entry by 40% [CONFIRM].\n\n"
+        "## The Challenge\n\n"
+        "The client managed all logistics operations through spreadsheets.\n\n"
+        "## The Solution\n\n"
+        "Jaarvis built a custom Python and PostgreSQL system.\n\n"
+        "## Results\n\n"
+        "Order processing improved significantly. The team reported faster turnaround times.\n\n"
+        "## Next Steps\n\n"
+        "Have a similar problem to solve? Talk to us."
+        + " Logistics automation." * 50  # Pad to 800+ words
+    )
+    seo = _make_seo(
+        primary_kw="custom software melbourne",
+        title="Custom Software Melbourne | Jaarvis Case Study",
+        meta="How Jaarvis helped a Melbourne logistics firm build custom software and reduce manual processing.",
+    )
+    result = validate_case_study(draft, seo)
+    # Should have no errors; may have some warnings
+    assert result.errors == []
