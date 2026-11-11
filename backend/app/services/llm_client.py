@@ -98,6 +98,11 @@ async def chat_completion(
     base_system = bundle.build_system_prompt()
     system_prompt = f"{base_system}\n\n---\n\n{system_suffix}" if system_suffix else base_system
 
+    # Gemini's OpenAI-compatible endpoint maps system messages to system_instruction
+    # and requires at least one non-system (user/assistant) message in 'contents'.
+    if not messages:
+        messages = [{"role": "user", "content": "Begin."}]
+
     full_messages = [{"role": "system", "content": system_prompt}] + messages
 
     client = _get_client()

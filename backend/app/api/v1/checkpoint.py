@@ -96,10 +96,17 @@ async def correct_checkpoint(
         checkpoint=session.checkpoint,
         project_data=session.project_data,
         interview_progress=session.interview_progress,
+        seo_config=session.seo_config,
     )
     session.project_data = pd
     session.interview_progress = ip
     session.checkpoint_confirmed = False  # Reset confirmation after correction
+
+    from sqlalchemy.orm.attributes import flag_modified
+    flag_modified(session, "project_data")
+    flag_modified(session, "interview_progress")
+    if session.seo_config:
+        flag_modified(session, "seo_config")
 
     # Regenerate checkpoint from updated structured state
     await svc._generate_and_attach_checkpoint(session)

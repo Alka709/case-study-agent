@@ -78,18 +78,20 @@ Fields:
 # fields that are explicitly corrected in the message.
 # ---------------------------------------------------------------------------
 _CORRECTION_SCHEMA = """
-Return a JSON object containing ONLY the fields the user is explicitly correcting or providing new values for.
+Return a JSON object containing the fields the user is correcting, providing, confirming, or updating.
 
 Rules:
-- If the user says "the client name should be X", return ONLY {"client_name": "X"}.
-- If the user says "keep Challenge and Solution separate", return {} — that is an instruction, not a field value.
-- If the user restates an existing value without changing it, return {} for that field.
-- Do NOT copy the correction message text into multiple fields.
-- Do NOT populate fields that are not explicitly mentioned in the correction.
-- Do NOT store meta-instructions, formatting requests, or conversational acknowledgements as field values.
-- Return {} if nothing is being corrected.
+- If the user provides or updates a value (e.g. "client name is Acme Corp", "timeline was 4 months"), return {"field": "new value"}.
+- If the user provides a previously missing field, return {"field": "value"}.
+- If the user confirms a field (e.g. "client name Acme is confirmed", "yes the metrics are correct", "I confirm naming permission"), return the field and its confirmed value (or true for permissions).
+- For client_naming_permission: return true if approved/permitted/confirmed, or false if anonymous/declined.
+- For tech_stack: return the full updated tech stack or newly added technologies.
+- For seo_keywords: return the primary/secondary keywords mentioned.
+- If the user says "keep Challenge and Solution separate", return {} — that is a meta-instruction, not a field value.
+- Do NOT copy the entire user message as a field value.
+- Return {} if nothing is being corrected, confirmed, or updated.
 
-Valid fields (return only those being corrected):
+Valid fields:
 - project_name
 - target_audience
 - client_name
@@ -172,59 +174,71 @@ async def extract_corrections(
     checkpoint: dict,
     existing_project_data: dict,
 ) -> dict[str, Any]:
-    """Extract field-specific corrections from a checkpoint correction message.
-
-    Design constraints (see module docstring):
-    - Uses a correction-specific schema with no broad "extract any field" directive.
-    - Does NOT include the full existing project state in the prompt.
-    - Passes only the field names currently in the checkpoint so the model
-      knows what exists without being handed values it can re-emit.
-    - Post-processes the result to remove instruction-like values and
-      values that are identical to what is already stored.
+    """Extract field-specific corrections or confirmations from a checkpoint correction message.
 
     Args:
-        correction_message: The user's correction text.
-        checkpoint:         The current checkpoint dict (used to identify
-                            which fields are in scope, not passed verbatim).
-        existing_project_data: Current project state (used for diff check only,
-                            not included in the extraction prompt).
+        correction_message: The user's correction or confirmation text.
+        checkpoint:         The current checkpoint dict (sections: verified, unverified,
+                            missing, declined, seo, permissions).
+        existing_project_data: Current project state.
 
     Returns:
-        A dict of {field: new_value} for explicitly corrected fields only.
+        A dict of {field: new_or_confirmed_value}.
     """
-    # Build a minimal list of field names currently in the checkpoint so the
-    # model knows the vocabulary without seeing the values (which cause re-emission).
+    # Build list of unverified and missing topics for confirmation detection
+    unverified_fields = set(checkpoint.get("unverified", {}).keys())
+    missing_fields = set(checkpoint.get("missing", {}).keys())
+    declined_fields = set(checkpoint.get("declined", {}).keys())
+    
+    # Check if client naming is pending confirmation
+    perm_info = checkpoint.get("permissions", {})
+    if not perm_info.get("public_ready"):
+        unverified_fields.add("client_naming_permission")
+
+    # Build list of in-scope fields from checkpoint
     in_scope_fields: list[str] = []
-    for section in ("verified", "unverified"):
+    for section in ("verified", "unverified", "missing", "declined"):
         in_scope_fields.extend(checkpoint.get(section, {}).keys())
-    # Deduplicate while preserving order
+    # Add permissions and seo if present
+    if "permissions" in checkpoint:
+        in_scope_fields.append("client_naming_permission")
+    if "seo" in checkpoint:
+        in_scope_fields.append("seo_keywords")
+
     seen: set[str] = set()
     unique_in_scope: list[str] = []
     for f in in_scope_fields:
-        if f not in seen:
+        if f not in seen and f in INTERVIEW_TOPICS:
             seen.add(f)
             unique_in_scope.append(f)
 
-    scope_note = ""
-    if unique_in_scope:
-        scope_note = (
-            f"\nFields currently in the checkpoint: {', '.join(unique_in_scope)}\n"
-            "Only return fields from this list that the correction explicitly changes."
-        )
+    # If checkpoint didn't have sections populated, include all INTERVIEW_TOPICS
+    if not unique_in_scope:
+        unique_in_scope = list(INTERVIEW_TOPICS)
 
-    prompt = f"""The user is reviewing their case study checkpoint and providing a correction.
+    fields_str = ", ".join(unique_in_scope)
+    unverified_list = [f for f in unique_in_scope if f in unverified_fields]
+    unverified_note = f"\nFields pending confirmation [CONFIRM]: {', '.join(unverified_list)}" if unverified_list else ""
 
-Correction message: {correction_message}
-{scope_note}
+    prompt = f"""The user is reviewing their case study evidence checkpoint and providing corrections, confirmations, or additional details.
 
-Return ONLY the fields that are being explicitly corrected with their new values.
-If nothing is being corrected, return {{}}."""
+User message:
+"{correction_message}"
+
+Fields in scope for this checkpoint:
+{fields_str}{unverified_note}
+
+Instructions:
+1. Extract any field values that the user is explicitly correcting, providing, or confirming.
+2. For fields pending confirmation [CONFIRM]: if the user confirms them (e.g. "client name is confirmed"), return the field and its confirmed value.
+3. For client_naming_permission: if approved or confirmed, return {{"client_naming_permission": true}}. If anonymous/declined, return {{"client_naming_permission": false}}.
+4. For tech_stack: if new technologies are mentioned, return the updated or additional technologies.
+5. If nothing is being corrected, confirmed, or updated, return {{}}.
+"""
 
     raw_updates = await structured_extraction(prompt, _CORRECTION_SCHEMA)
 
     # --- Post-extraction safety filter ---
-    # Reject values that are identical to existing, instruction-like, or
-    # suspiciously long copies of the correction message itself.
     existing_non_private = {
         k: v
         for k, v in existing_project_data.items()
@@ -239,6 +253,17 @@ If nothing is being corrected, return {{}}."""
         if value is None:
             continue
 
+        # Normalise boolean for client_naming_permission
+        if field == "client_naming_permission":
+            if isinstance(value, str):
+                v_lower = value.lower().strip()
+                if any(v_lower.startswith(w) for w in ("true", "yes", "confirm", "approv", "grant")):
+                    value = True
+                elif any(v_lower.startswith(w) for w in ("false", "no", "anon", "decline")):
+                    value = False
+            clean[field] = value
+            continue
+
         str_value = str(value).strip()
 
         # Reject if value matches the whole correction message (re-emission)
@@ -248,14 +273,21 @@ If nothing is being corrected, return {{}}."""
             )
             continue
 
-        # Reject if value looks like a meta-instruction
-        if _INSTRUCTION_PATTERNS.search(str_value):
+        # Clean meta-instruction prefixes if present rather than outright rejecting
+        # e.g., "Please note that the timeline is 4 months" -> "4 months"
+        clean_value = _INSTRUCTION_PATTERNS.sub("", str_value).strip()
+        # Clean leading punctuation or common filler words
+        clean_value = re.sub(r"^(that|is|was|to|for|:)\s*", "", clean_value, flags=re.IGNORECASE).strip()
+        if not clean_value and _INSTRUCTION_PATTERNS.search(str_value):
             logger.warning(
-                "Rejected correction for '%s': value looks like an instruction: %s",
+                "Rejected correction for '%s': value was purely an instruction: %s",
                 field,
                 str_value[:80],
             )
             continue
+        elif clean_value:
+            # Use the cleaned value if the original had an instruction prefix
+            value = clean_value
 
         # Reject if value is identical to what is already stored (no actual change)
         existing_val = existing_non_private.get(field)

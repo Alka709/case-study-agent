@@ -221,11 +221,14 @@ class SessionService:
                 checkpoint=session.checkpoint,
                 project_data=session.project_data,
                 interview_progress=session.interview_progress,
+                seo_config=session.seo_config,
             )
             session.project_data = pd
             session.interview_progress = ip
             flag_modified(session, "project_data")
             flag_modified(session, "interview_progress")
+            if session.seo_config:
+                flag_modified(session, "seo_config")
 
             if updated:
                 # Regenerate checkpoint from the updated structured state —
@@ -252,7 +255,18 @@ class SessionService:
     ) -> dict:
         lower = user_message.lower().strip()
 
+        # If user explicitly asks to view/show the checkpoint
+        if any(term in lower for term in {"show checkpoint", "view checkpoint", "evidence checkpoint", "regenerate the evidence checkpoint"}):
+            await self._generate_and_attach_checkpoint(session)
+            reply = format_checkpoint_for_display(session.checkpoint)
+            return {"reply": reply}
+
         if any(word in lower for word in {"revise", "change", "update", "edit", "fix", "modify"}):
+            # If the user has already provided specific instructions (not just "please update" or "revise it")
+            # apply them directly instead of dropping them and asking a redundant question!
+            if len(user_message.strip().split()) > 5:
+                return await self._handle_revision(session, user_message)
+
             session.workflow_state = WorkflowState.REVISION.value
             reply = (
                 "I'll revise the draft based on your feedback. "
@@ -266,6 +280,11 @@ class SessionService:
                 "Human review and approval is required before publication."
             )
         else:
+            # If the user supplied substantial feedback without explicitly saying "revise",
+            # treat it as a revision request!
+            if len(user_message.strip().split()) > 8:
+                return await self._handle_revision(session, user_message)
+
             reply = (
                 "The draft is ready for your review. "
                 "You can ask me to revise specific sections, "

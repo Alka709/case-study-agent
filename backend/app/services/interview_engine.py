@@ -159,24 +159,40 @@ class InterviewEngine:
                         interview_progress, last_topic, TopicState.DECLINED
                     )
 
+        # Check if user explicitly asked to generate or proceed to checkpoint
+        user_lower = user_message.lower().strip()
+        force_proceed = any(
+            phrase in user_lower for phrase in {
+                "proceed with generating", "generate draft", "generate case study",
+                "ready for checkpoint", "show checkpoint", "prepare checkpoint",
+                "create draft", "generate the draft", "generate the case study"
+            }
+        )
+        if force_proceed:
+            # Mark any currently 'asked' topic as declined if unpopulated
+            for t in INTERVIEW_TOPICS:
+                if project_data.get(t) is None and InterviewStateManager.get_topic_state(interview_progress, t) == TopicState.ASKED.value:
+                    InterviewStateManager.mark_topic(interview_progress, t, TopicState.DECLINED)
+
         # 3. Determine whether we have enough to proceed to checkpoint
         ready = InterviewStateManager.required_topics_complete(project_data, interview_progress)
 
-        if ready and workflow_state == WorkflowState.INTERVIEWING.value:
+        if (ready or force_proceed) and workflow_state == WorkflowState.INTERVIEWING.value:
             new_workflow_state = WorkflowState.CHECKPOINT_READY.value
         else:
             new_workflow_state = workflow_state
 
         # 4. Find next topic
-        next_topic = InterviewStateManager.next_topic(project_data, interview_progress)
+        next_topic = None if force_proceed else InterviewStateManager.next_topic(project_data, interview_progress)
 
         # 5. Generate reply
-        if next_topic is None and ready:
+        if (next_topic is None and (ready or force_proceed)):
             reply = await self._generate_checkpoint_transition_message(
                 project_data, conversation_history
             )
             last_q = reply
             last_t = None
+            new_workflow_state = WorkflowState.CHECKPOINT_READY.value
         elif next_topic:
             InterviewStateManager.mark_topic(
                 interview_progress, next_topic, TopicState.ASKED
@@ -304,7 +320,7 @@ Use the Jaarvis brand voice — formal, composed, direct, plain-spoken.
 Australian English. No exclamation marks.
 """
         return await chat_completion(
-            messages=[],
+            messages=[{"role": "user", "content": "Please introduce yourself and start the interview."}],
             system_suffix=system_suffix,
             temperature=0.4,
             max_tokens=1500,
@@ -325,14 +341,15 @@ def _clean_updates(raw: dict) -> dict:
 
 
 def _is_implicit_decline(message: str) -> bool:
-    """Heuristic: return True if the message implies the user is declining/skipping."""
-    lower = message.lower().strip()
+    """Heuristic: return True if the message implies the user is declining/skipping/moving on."""
+    lower = message.lower().strip().rstrip(".,!?")
     decline_signals = {
         "no", "none", "n/a", "not applicable", "skip", "don't have",
         "do not have", "doesn't apply", "does not apply", "not relevant",
-        "not sure", "not available", "unsure", "unknown",
+        "not sure", "not available", "unsure", "unknown", "next",
+        "next step", "pass", "skip question", "proceed", "move on",
     }
-    return any(lower == signal or lower.startswith(signal + " ") for signal in decline_signals)
+    return lower in decline_signals or any(lower.startswith(signal + " ") for signal in decline_signals)
 
 
 def _project_summary(project_data: dict) -> str:

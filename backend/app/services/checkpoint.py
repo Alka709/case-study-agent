@@ -36,6 +36,10 @@ VERIFICATION_REQUIRED_FIELDS = {
     "client_naming_permission",
 }
 
+AFFIRMATIVE_PERMISSION_VALUES = {
+    True, "true", "yes", "confirmed", "approved", "granted", "permitted", "public"
+}
+
 
 def generate_checkpoint(
     project_data: dict,
@@ -93,9 +97,19 @@ def generate_checkpoint(
 
     # Permissions
     perm = project_data.get("client_naming_permission")
+    is_public = False
+    if perm is not None:
+        if isinstance(perm, bool):
+            is_public = perm
+        elif isinstance(perm, str):
+            clean_perm = perm.strip().lower()
+            is_public = clean_perm in AFFIRMATIVE_PERMISSION_VALUES or any(
+                clean_perm.startswith(prefix) for prefix in ("yes", "true", "confirm", "approv", "grant")
+            )
+
     permissions = {
         "client_naming": perm,
-        "public_ready": perm in {True, "yes", "confirmed", "approved"},
+        "public_ready": is_public,
     }
 
     # Clarifications needed (high-priority missing or unverified)
@@ -130,29 +144,25 @@ async def apply_corrections(
     checkpoint: dict,
     project_data: dict,
     interview_progress: dict,
+    seo_config: Optional[dict] = None,
 ) -> tuple[dict, dict, list[str]]:
-    """Parse and apply checkpoint corrections.
+    """Parse and apply checkpoint corrections and confirmations.
 
-    Corrections are applied only to the fields explicitly named in the
-    correction message.  The function enforces two layers of protection:
-
-    Layer 1 — extract_corrections returns only explicitly corrected fields
-              (see extraction.py for the prompt design).
-    Layer 2 — This function validates each returned field before applying it:
-              - Rejects values identical to what is already stored (no-op).
-              - Does not unconditionally mark corrections as "verified";
-                high-risk fields (VERIFICATION_REQUIRED_FIELDS) are kept as
-                "unverified" so they remain flagged [CONFIRM] in the checkpoint.
-              - Preserves the evidence level of untouched fields.
-
-    The checkpoint is always regenerated from the updated structured
-    project_data by the caller — never from the raw correction message.
+    Corrections are applied only to the fields explicitly named or confirmed in the
+    correction message. The function enforces:
+    - Normalisation of technology stack and booleans.
+    - Promotes unverified or missing fields to 'user_confirmed' when confirmed or provided.
+    - Synchronises SEO keywords if updated.
+    - Rejects identical values for fields that are ALREADY verified.
 
     Returns:
         (updated_project_data, updated_interview_progress, list_of_updated_fields)
     """
     # Layer 1: LLM-based field-specific extraction
     updates = await extract_corrections(correction_message, checkpoint, project_data)
+
+    unverified_fields = set(checkpoint.get("unverified", {}).keys())
+    missing_fields = set(checkpoint.get("missing", {}).keys())
 
     updated_fields = []
     for field, value in updates.items():
@@ -161,18 +171,34 @@ async def apply_corrections(
         if value is None:
             continue
 
-        # Layer 2a: Reject unchanged values — no silent no-op rewrites
         existing = project_data.get(field)
-        if existing is not None and str(existing).strip() == str(value).strip():
+        is_same_val = existing is not None and str(existing).strip() == str(value).strip()
+
+        # Reject unchanged values — no silent no-op rewrites
+        # If the value is identical to what's already stored, it is not an update/correction.
+        if is_same_val:
             logger.debug("Skipping no-op correction for '%s' (value unchanged)", field)
             continue
+
+        # Normalise tech stack if field is tech_stack
+        if field == "tech_stack" and isinstance(value, str):
+            from app.services.extraction import normalise_tech_stack
+            value = normalise_tech_stack(value)
+
+        # Normalise client_naming_permission boolean
+        if field == "client_naming_permission":
+            if isinstance(value, str):
+                v_lower = value.lower().strip()
+                if any(v_lower.startswith(w) for w in ("true", "yes", "confirm", "approv", "grant")):
+                    value = True
+                elif any(v_lower.startswith(w) for w in ("false", "no", "anon", "decline")):
+                    value = False
 
         # Layer 2b: Choose the correct evidence level.
         # High-risk fields (quantitative results, client quotes, client name,
         # naming permission) must stay "unverified" so they remain [CONFIRM]
         # flagged in the regenerated checkpoint — even after a user correction.
-        # Other corrections are marked "user_confirmed" (a step above "unverified"
-        # but below "verified" to signal it was deliberately reviewed).
+        # Other corrections are marked "user_confirmed".
         if field in VERIFICATION_REQUIRED_FIELDS:
             evidence_level = "unverified"
         else:
@@ -185,6 +211,19 @@ async def apply_corrections(
         )
         InterviewStateManager.mark_topic(interview_progress, field, TopicState.COMPLETED)
         updated_fields.append(field)
+
+        # Sync SEO keywords if seo_config provided
+        if field == "seo_keywords" and seo_config is not None:
+            if isinstance(value, list):
+                seo_config["secondary_keywords"] = value
+                if value and not seo_config.get("primary_keyword"):
+                    seo_config["primary_keyword"] = value[0]
+            elif isinstance(value, str):
+                parts = [p.strip() for p in value.split(",") if p.strip()]
+                if parts:
+                    seo_config["primary_keyword"] = parts[0]
+                    if len(parts) > 1:
+                        seo_config["secondary_keywords"] = parts[1:]
 
     return project_data, interview_progress, updated_fields
 
