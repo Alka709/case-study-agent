@@ -14,7 +14,7 @@ import json
 import logging
 from typing import Optional
 
-from openai import AsyncOpenAI
+from openai import APIError, APITimeoutError, AsyncOpenAI, RateLimitError
 
 from app.core.config import get_settings
 from app.skills.loader import SkillBundle, load_skill
@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 
 # Gemini's OpenAI-compatible base URL
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+# Request timeout and retry limits to prevent 5+ minute hanging on rate limits/timeouts
+_DEFAULT_TIMEOUT = 30.0
+_DEFAULT_MAX_RETRIES = 1
 
 _skill_bundle: Optional[SkillBundle] = None
 _llm_client: Optional[AsyncOpenAI] = None
@@ -42,6 +46,8 @@ def _get_client() -> AsyncOpenAI:
             _llm_client = AsyncOpenAI(
                 api_key=settings.gemini_api_key,
                 base_url=_GEMINI_BASE_URL,
+                timeout=_DEFAULT_TIMEOUT,
+                max_retries=_DEFAULT_MAX_RETRIES,
             )
         else:
             if not settings.openai_api_key:
@@ -49,7 +55,11 @@ def _get_client() -> AsyncOpenAI:
                     "OPENAI_API_KEY is not set. "
                     "Add it to backend/.env: OPENAI_API_KEY=your-key-here"
                 )
-            _llm_client = AsyncOpenAI(api_key=settings.openai_api_key)
+            _llm_client = AsyncOpenAI(
+                api_key=settings.openai_api_key,
+                timeout=_DEFAULT_TIMEOUT,
+                max_retries=_DEFAULT_MAX_RETRIES,
+            )
     return _llm_client
 
 
@@ -91,13 +101,23 @@ async def chat_completion(
     full_messages = [{"role": "system", "content": system_prompt}] + messages
 
     client = _get_client()
-    response = await client.chat.completions.create(
-        model=_active_model(),
-        messages=full_messages,
-        temperature=temperature,
-        max_tokens=max_tokens,
-    )
-    return response.choices[0].message.content or ""
+    try:
+        response = await client.chat.completions.create(
+            model=_active_model(),
+            messages=full_messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        return response.choices[0].message.content or ""
+    except RateLimitError as exc:
+        logger.error("Rate limit reached in chat_completion: %s", exc)
+        raise RuntimeError("The AI service rate limit has been exceeded. Please check your API quota or wait before retrying.") from exc
+    except APITimeoutError as exc:
+        logger.error("Timeout in chat_completion: %s", exc)
+        raise RuntimeError("The AI request timed out. Please try again.") from exc
+    except APIError as exc:
+        logger.error("API error in chat_completion: %s", exc)
+        raise RuntimeError(f"AI service error: {exc.message}") from exc
 
 
 async def structured_extraction(
@@ -125,12 +145,16 @@ async def structured_extraction(
     ]
 
     client = _get_client()
-    response = await client.chat.completions.create(
-        model=_active_model(),
-        messages=messages,
-        temperature=temperature,
-        max_tokens=1000,
-    )
+    try:
+        response = await client.chat.completions.create(
+            model=_active_model(),
+            messages=messages,
+            temperature=temperature,
+            max_tokens=1500,
+        )
+    except (RateLimitError, APITimeoutError, APIError) as exc:
+        logger.error("Structured extraction LLM call failed: %s", exc)
+        return {}
     raw = (response.choices[0].message.content or "{}").strip()
 
     # Strip markdown fences if the model wrapped its JSON in them

@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.session import CaseStudySession
 from app.services.checkpoint import (
@@ -154,6 +155,8 @@ class SessionService:
         session.interview_progress = output["interview_progress"]
         session.last_question = output["last_question"]
         session.last_topic = output["last_topic"]
+        flag_modified(session, "project_data")
+        flag_modified(session, "interview_progress")
 
         new_state = output["new_workflow_state"]
         if new_state != session.workflow_state:
@@ -170,12 +173,34 @@ class SessionService:
     ) -> dict:
         lower = user_message.lower().strip().rstrip(".,!?")
 
-        # Check for confirmation signal
-        if lower in CONFIRMATION_SIGNALS or any(
-            signal in lower for signal in {"yes", "proceed", "confirm", "generate"}
-        ):
+        # Confirmation check: use word-boundary matching so that a correction
+        # message containing "yes" (e.g. "yes the client name is wrong") does
+        # NOT accidentally trigger generation.
+        #
+        # A message is treated as a confirmation only when it is primarily a
+        # confirmation signal — not when it contains correction language.
+        def _is_confirmation(text: str) -> bool:
+            # Short messages that are purely a confirmation signal
+            if text in CONFIRMATION_SIGNALS:
+                return True
+            # Reject if the message also contains correction language
+            correction_signals = {
+                "wrong", "incorrect", "should be", "not right", "change",
+                "update", "fix", "correct the", "actually", "mistake",
+                "error", "instead", "replace", "amend",
+            }
+            if any(sig in text for sig in correction_signals):
+                return False
+            # Accept if the message starts with or is entirely a confirmation token
+            # and is short (not a paragraph with an embedded "yes")
+            confirmation_tokens = {"yes", "proceed", "confirm", "generate", "go ahead", "approve"}
+            words = text.split()
+            if words and words[0] in confirmation_tokens and len(words) <= 6:
+                return True
+            return False
+
+        if _is_confirmation(lower):
             if session.checkpoint_confirmed:
-                # Already confirmed — idempotent
                 reply = "The case study is already being generated. Please wait."
                 return {"reply": reply}
 
@@ -189,7 +214,7 @@ class SessionService:
                 "trigger_generation": True,
             }
 
-        # Otherwise treat as correction
+        # Otherwise treat as a correction
         if session.checkpoint:
             pd, ip, updated = await apply_corrections(
                 correction_message=user_message,
@@ -199,9 +224,12 @@ class SessionService:
             )
             session.project_data = pd
             session.interview_progress = ip
+            flag_modified(session, "project_data")
+            flag_modified(session, "interview_progress")
 
             if updated:
-                # Regenerate checkpoint from updated structured state
+                # Regenerate checkpoint from the updated structured state —
+                # never from the raw correction message.
                 await self._generate_and_attach_checkpoint(session)
                 field_list = ", ".join(updated[:3])
                 reply = (
@@ -211,10 +239,9 @@ class SessionService:
             else:
                 reply = (
                     "I couldn't identify specific fields to update from that message. "
-                    "Could you tell me which field you'd like to change and what it should be?"
+                    "Could you tell me which field you'd like to change and what the correct value is?"
                 )
         else:
-            reply = "No checkpoint is available yet. Let me generate it now."
             await self._generate_and_attach_checkpoint(session)
             reply = format_checkpoint_for_display(session.checkpoint)
 
@@ -282,6 +309,7 @@ class SessionService:
         )
         session.checkpoint = checkpoint
         session.checkpoint_confirmed = False
+        flag_modified(session, "checkpoint")
 
     async def get_checkpoint(self, session: CaseStudySession) -> Optional[dict]:
         if not session.checkpoint:
@@ -309,6 +337,7 @@ class SessionService:
         )
         session.draft = draft
         session.workflow_state = WorkflowState.DRAFT_READY.value
+        flag_modified(session, "draft")
         await self.db.commit()
         return draft
 

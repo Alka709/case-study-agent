@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, DateTime, String, Text
+from sqlalchemy.ext.mutable import MutableDict, MutableList
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -27,30 +28,30 @@ class CaseStudySession(Base):
     workflow_state: Mapped[str] = mapped_column(String(50), default="interviewing")
 
     # Structured project information as JSON
-    project_data: Mapped[dict] = mapped_column(JSON, default=dict)
+    project_data: Mapped[dict] = mapped_column(MutableDict.as_mutable(JSON), default=dict)
 
     # Interview progress tracking
-    interview_progress: Mapped[dict] = mapped_column(JSON, default=dict)
+    interview_progress: Mapped[dict] = mapped_column(MutableDict.as_mutable(JSON), default=dict)
 
     # Conversation history (list of {role, content, timestamp})
-    conversation_history: Mapped[list] = mapped_column(JSON, default=list)
+    conversation_history: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
 
     # Last question the assistant asked
     last_question: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_topic: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     # Uploaded documents metadata
-    uploaded_documents: Mapped[list] = mapped_column(JSON, default=list)
+    uploaded_documents: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
 
     # SEO configuration
-    seo_config: Mapped[dict] = mapped_column(JSON, default=dict)
+    seo_config: Mapped[dict] = mapped_column(MutableDict.as_mutable(JSON), default=dict)
 
     # Evidence checkpoint
-    checkpoint: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    checkpoint: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), nullable=True)
     checkpoint_confirmed: Mapped[bool] = mapped_column(default=False)
 
     # Generated draft
-    draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    draft: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now

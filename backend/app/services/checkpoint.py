@@ -73,13 +73,15 @@ def generate_checkpoint(
         ev_level = evidence.get(topic, "unverified")
         is_high_risk = topic in VERIFICATION_REQUIRED_FIELDS
 
-        if ev_level == "verified" and not is_high_risk:
+        # "user_confirmed" evidence is treated as confirmed for non-high-risk fields
+        # but still kept in the unverified section for high-risk fields.
+        if ev_level in {"verified", "user_confirmed"} and not is_high_risk:
             verified[topic] = {"value": value, "source": sources.get(topic, "user")}
         else:
             unverified[topic] = {
                 "value": value,
                 "source": sources.get(topic, "user"),
-                "note": "[CONFIRM]" if is_high_risk else "[CONFIRM]",
+                "note": "[CONFIRM]",
             }
 
     # SEO section
@@ -131,10 +133,25 @@ async def apply_corrections(
 ) -> tuple[dict, dict, list[str]]:
     """Parse and apply checkpoint corrections.
 
+    Corrections are applied only to the fields explicitly named in the
+    correction message.  The function enforces two layers of protection:
+
+    Layer 1 — extract_corrections returns only explicitly corrected fields
+              (see extraction.py for the prompt design).
+    Layer 2 — This function validates each returned field before applying it:
+              - Rejects values identical to what is already stored (no-op).
+              - Does not unconditionally mark corrections as "verified";
+                high-risk fields (VERIFICATION_REQUIRED_FIELDS) are kept as
+                "unverified" so they remain flagged [CONFIRM] in the checkpoint.
+              - Preserves the evidence level of untouched fields.
+
+    The checkpoint is always regenerated from the updated structured
+    project_data by the caller — never from the raw correction message.
+
     Returns:
         (updated_project_data, updated_interview_progress, list_of_updated_fields)
     """
-    # Extract field-specific corrections via LLM
+    # Layer 1: LLM-based field-specific extraction
     updates = await extract_corrections(correction_message, checkpoint, project_data)
 
     updated_fields = []
@@ -144,9 +161,27 @@ async def apply_corrections(
         if value is None:
             continue
 
-        # Mark as user-confirmed since they're explicitly correcting it
+        # Layer 2a: Reject unchanged values — no silent no-op rewrites
+        existing = project_data.get(field)
+        if existing is not None and str(existing).strip() == str(value).strip():
+            logger.debug("Skipping no-op correction for '%s' (value unchanged)", field)
+            continue
+
+        # Layer 2b: Choose the correct evidence level.
+        # High-risk fields (quantitative results, client quotes, client name,
+        # naming permission) must stay "unverified" so they remain [CONFIRM]
+        # flagged in the regenerated checkpoint — even after a user correction.
+        # Other corrections are marked "user_confirmed" (a step above "unverified"
+        # but below "verified" to signal it was deliberately reviewed).
+        if field in VERIFICATION_REQUIRED_FIELDS:
+            evidence_level = "unverified"
+        else:
+            evidence_level = "user_confirmed"
+
         InterviewStateManager.set_field(
-            project_data, field, value, evidence_level="verified", source="user_correction"
+            project_data, field, value,
+            evidence_level=evidence_level,
+            source="user_correction",
         )
         InterviewStateManager.mark_topic(interview_progress, field, TopicState.COMPLETED)
         updated_fields.append(field)

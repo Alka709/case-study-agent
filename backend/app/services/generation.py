@@ -60,7 +60,7 @@ async def generate_case_study(
         messages=messages,
         system_suffix=system_suffix,
         temperature=0.3,
-        max_tokens=3000,
+        max_tokens=8000,
     )
 
     # Parse sections from the generated content
@@ -124,7 +124,7 @@ Return the full revised case study in the same Markdown format.
         messages=messages,
         system_suffix=system_suffix,
         temperature=0.3,
-        max_tokens=3000,
+        max_tokens=8000,
     )
 
     sections = _parse_sections(content)

@@ -152,14 +152,32 @@ class InterviewStateManager:
     ) -> list[str]:
         """Apply a dict of field->value updates atomically.
 
+        Normalises tech_stack entries to remove duplicate names and
+        standardise variants (e.g. "Node" → "Node.js") without
+        discarding specific service names like "AWS S3".
+
         Returns the list of fields that were actually updated.
         """
+        from app.services.extraction import normalise_tech_stack
+
         updated = []
         for field, value in updates.items():
             if field.startswith("_") or field not in INTERVIEW_TOPICS:
                 continue
             if value is None:
                 continue
+
+            # Normalise technology names; merge with any existing tech_stack
+            # so previously collected technologies are not discarded.
+            if field == "tech_stack" and isinstance(value, str):
+                existing = project_data.get("tech_stack") or ""
+                if existing:
+                    # Merge new entries into existing list then deduplicate
+                    merged = existing + ", " + value
+                    value = normalise_tech_stack(merged)
+                else:
+                    value = normalise_tech_stack(value)
+
             InterviewStateManager.set_field(project_data, field, value, source=source)
             InterviewStateManager.mark_topic(progress, field, TopicState.COMPLETED)
             updated.append(field)

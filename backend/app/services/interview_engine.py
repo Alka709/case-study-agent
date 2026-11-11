@@ -243,6 +243,8 @@ class InterviewEngine:
 You are conducting a Socratic interview to gather information for a Jaarvis Technologies case study.
 
 RULE: Ask EXACTLY ONE question. Do not ask multiple questions in a single response.
+RULE: Do NOT write or draft the case study or any case study sections here. Case study generation occurs in a separate phase after the evidence checkpoint.
+RULE: Do NOT output metadata tables, At-a-Glance tables, or case study drafts here.
 RULE: Use the Jaarvis brand voice — formal, plain-spoken, composed, no buzzwords.
 RULE: Use Australian English.
 RULE: Never fabricate information.
@@ -264,7 +266,7 @@ Current project context:
             messages=messages,
             system_suffix=system_suffix,
             temperature=0.4,
-            max_tokens=300,
+            max_tokens=1500,
         )
 
     async def _generate_checkpoint_transition_message(
@@ -285,7 +287,7 @@ Australian English.
             messages=messages,
             system_suffix=system_suffix,
             temperature=0.3,
-            max_tokens=200,
+            max_tokens=1500,
         )
 
     # -----------------------------------------------------------------
@@ -305,7 +307,7 @@ Australian English. No exclamation marks.
             messages=[],
             system_suffix=system_suffix,
             temperature=0.4,
-            max_tokens=200,
+            max_tokens=1500,
         )
 
 

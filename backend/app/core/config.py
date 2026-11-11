@@ -12,7 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Resolve the .agents skill directory relative to this file so the
 # application can load skill and reference files at runtime without
 # hard-coding absolute paths.
-_REPO_ROOT = Path(__file__).resolve().parents[4]  # …/case study agent
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # …/case study agent
 _SKILL_ROOT = _REPO_ROOT / ".agents" / "skills" / "jaarvis-case-study-agent"
 
 

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.messages import _run_generation
 from app.core.database import get_db
 from app.services.checkpoint import format_checkpoint_for_display
 from app.services.session_service import SessionService
@@ -43,6 +44,7 @@ async def get_checkpoint(
 @router.post("/confirm")
 async def confirm_checkpoint(
     session_id: str,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Explicitly confirm the checkpoint to trigger generation."""
@@ -54,9 +56,9 @@ async def confirm_checkpoint(
     if not session.checkpoint:
         raise HTTPException(status_code=400, detail="No checkpoint to confirm.")
 
-    if session.checkpoint_confirmed:
+    if session.checkpoint_confirmed and session.workflow_state == WorkflowState.DRAFT_READY.value:
         return {
-            "message": "Checkpoint already confirmed.",
+            "message": "Checkpoint already confirmed and draft is ready.",
             "workflow_state": session.workflow_state,
         }
 
@@ -64,8 +66,10 @@ async def confirm_checkpoint(
     session.workflow_state = WorkflowState.GENERATING.value
     await db.commit()
 
+    background_tasks.add_task(_run_generation, session_id, db)
+
     return {
-        "message": "Checkpoint confirmed. Use POST /generate to generate the case study.",
+        "message": "Checkpoint confirmed. Case study generation started.",
         "workflow_state": session.workflow_state,
     }
 
