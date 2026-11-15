@@ -37,7 +37,25 @@ async def get_db() -> AsyncSession:  # type: ignore[override]
         yield session
 
 
+def _run_migrations(sync_conn) -> None:
+    """Run lightweight schema migrations for existing SQLite tables."""
+    from sqlalchemy import text
+    try:
+        result = sync_conn.execute(text("PRAGMA table_info(case_study_sessions)"))
+        existing_cols = {row[1] for row in result.fetchall()}
+        if existing_cols:
+            if "seo_assessment" not in existing_cols:
+                sync_conn.execute(text("ALTER TABLE case_study_sessions ADD COLUMN seo_assessment JSON"))
+            if "traditional_seo_assessment" not in existing_cols:
+                sync_conn.execute(text("ALTER TABLE case_study_sessions ADD COLUMN traditional_seo_assessment JSON"))
+            if "draft_history" not in existing_cols:
+                sync_conn.execute(text("ALTER TABLE case_study_sessions ADD COLUMN draft_history JSON"))
+    except Exception:
+        pass
+
+
 async def init_db() -> None:
-    """Create all tables on startup."""
+    """Create all tables on startup and apply migrations."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_run_migrations)

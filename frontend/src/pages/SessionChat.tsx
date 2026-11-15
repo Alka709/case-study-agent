@@ -3,9 +3,10 @@ import { useNavigate, useParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api } from '../api/client'
-import type { SessionDetail, Message, DraftData, CheckpointData } from '../types'
+import type { SessionDetail, Message, DraftData, CheckpointData, TraditionalSEOAssessment } from '../types'
+import TraditionalSeoPanel from '../components/TraditionalSeoPanel'
 
-type Panel = 'chat' | 'checkpoint' | 'draft' | 'seo'
+type Panel = 'chat' | 'checkpoint' | 'draft' | 'seo' | 'traditional_seo'
 
 export default function SessionChat() {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -24,6 +25,7 @@ export default function SessionChat() {
   const [revisionText, setRevisionText] = useState('')
   const [revising, setRevising] = useState(false)
   const [seoData, setSeoData] = useState<import('../types').SEOMetadata | null>(null)
+  const [traditionalSeoAssessment, setTraditionalSeoAssessment] = useState<TraditionalSEOAssessment | null>(null)
   const [pollingGeneration, setPollingGeneration] = useState(false)
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -38,6 +40,9 @@ export default function SessionChat() {
       setSession(data)
       setMessages(data.conversation_history)
       if (data.draft) setDraft(data.draft)
+      if (data.traditional_seo_assessment) {
+        setTraditionalSeoAssessment(data.traditional_seo_assessment)
+      }
       if (data.checkpoint) {
         setCheckpoint(data.checkpoint)
       }
@@ -256,6 +261,9 @@ export default function SessionChat() {
           {canShowDraft && (
             <SidebarBtn active={activePanel === 'draft'} onClick={() => setActivePanel('draft')} label="Draft" icon="📄" />
           )}
+          {canShowDraft && (
+            <SidebarBtn active={activePanel === 'traditional_seo'} onClick={() => setActivePanel('traditional_seo')} label="SEO Score" icon="🎯" />
+          )}
           <SidebarBtn active={activePanel === 'seo'} onClick={handleLoadSEO} label="SEO" icon="🔍" />
         </nav>
 
@@ -322,6 +330,19 @@ export default function SessionChat() {
               metadata={seoData}
               sessionId={sessionId!}
               onUpdate={setSeoData}
+            />
+          )}
+
+          {/* Traditional SEO Assessment panel */}
+          {activePanel === 'traditional_seo' && (
+            <TraditionalSeoPanel
+              sessionId={sessionId!}
+              hasDraft={!!draft}
+              initialAssessment={traditionalSeoAssessment}
+              onDraftRevised={(revisedDraft) => {
+                setDraft(revisedDraft)
+                setTraditionalSeoAssessment(null)
+              }}
             />
           )}
         </main>

@@ -53,6 +53,15 @@ class CaseStudySession(Base):
     # Generated draft
     draft: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), nullable=True)
 
+    # SEO assessment (RankNibbler draft citability)
+    seo_assessment: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), nullable=True)
+
+    # Traditional SEO assessment (Custom On-Page 9-dimension scoring engine)
+    traditional_seo_assessment: Mapped[dict | None] = mapped_column(MutableDict.as_mutable(JSON), nullable=True)
+
+    # Draft version history (preserves past drafts and their associated assessments)
+    draft_history: Mapped[list] = mapped_column(MutableList.as_mutable(JSON), default=list)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now
     )

@@ -80,6 +80,8 @@ export interface DraftData {
   image_briefs: ImageBrief[]
   validation: ValidationResult
   word_count: number
+  traditional_seo_assessment?: TraditionalSEOAssessment | null
+  seo_assessment?: Record<string, unknown> | null
 }
 
 export interface SessionDetail {
@@ -90,6 +92,14 @@ export interface SessionDetail {
   checkpoint: CheckpointData | null
   checkpoint_confirmed: boolean
   draft: DraftData | null
+  traditional_seo_assessment?: TraditionalSEOAssessment | null
+  seo_assessment?: Record<string, unknown> | null
+  draft_history?: Array<{
+    version: number
+    timestamp: string
+    action: string
+    recommendations_addressed?: string[]
+  }>
   seo_config: Record<string, unknown>
   uploaded_documents: Array<{ filename: string; type: string }>
   interview_progress: {
@@ -98,6 +108,46 @@ export interface SessionDetail {
     previously_asked: string[]
     completed_dimensions: string[]
   }
+}
+
+// ── Traditional SEO Scoring Engine Types ──────────────────────────────────────
+
+export interface TraditionalDimension {
+  key: string
+  name: string
+  weight: number
+  score: number
+  percentage: number
+  verdict: 'Good' | 'Needs Improvement' | 'Critical Issue'
+  summary: string
+  good_practices: string[]
+  issues: string[]
+  examples: string[]
+  deductions: string[]
+}
+
+export interface TraditionalRecommendation {
+  priority: 'high' | 'medium' | 'low'
+  dimension: string
+  recommendation: string
+  fix?: string | null
+  example?: string | null
+}
+
+export interface TraditionalSEOAssessment {
+  overall_score: number
+  grade: 'A' | 'B' | 'C' | 'D' | 'F'
+  dimension_scores: Record<string, TraditionalDimension>
+  good_practices: string[]
+  issues_requiring_attention: string[]
+  prioritised_recommendations: TraditionalRecommendation[]
+  metadata: Record<string, unknown>
+  assessed_at: string
+  primary_keyword: string
+  secondary_keywords: string[]
+  word_count: number
+  source: string
+  disclaimer: string
 }
 
 export interface KeywordSuggestions {

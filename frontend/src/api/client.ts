@@ -117,6 +117,37 @@ export const api = {
   getSEOMetadata: (sessionId: string) =>
     request<{ metadata: import('../types').SEOMetadata }>('GET', `/sessions/${sessionId}/seo/metadata`),
 
+  // Traditional On-Page SEO Scoring Engine
+  assessTraditionalSEO: (
+    sessionId: string,
+    opts?: { text?: string; primary_keyword?: string; secondary_keywords?: string[] },
+  ) =>
+    request<{ message: string; assessment: import('../types').TraditionalSEOAssessment }>(
+      'POST',
+      `/sessions/${sessionId}/seo/traditional/assess`,
+      opts ?? {},
+    ),
+
+  getTraditionalSEOAssessment: (sessionId: string) =>
+    request<{
+      assessment: import('../types').TraditionalSEOAssessment | null
+      draft_history: Array<Record<string, unknown>>
+    }>('GET', `/sessions/${sessionId}/seo/traditional/assessment`),
+
+  reviseWithTraditionalSEO: (
+    sessionId: string,
+    payload: {
+      selected_recommendations: string[]
+      additional_instructions?: string
+    },
+  ) =>
+    request<{
+      message: string
+      draft: import('../types').DraftData
+      workflow_state: string
+      draft_history_count: number
+    }>('POST', `/sessions/${sessionId}/seo/traditional/revise`, payload),
+
   // Documents
   uploadDocument: async (sessionId: string, file: File) => {
     const formData = new FormData()

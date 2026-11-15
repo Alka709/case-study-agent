@@ -1,0 +1,1069 @@
+"""Custom Traditional SEO Scoring Engine for Jaarvis Technologies.
+
+Assesses unpublished case study drafts across 9 weighted dimensions:
+  1. SEO title (length, keyword placement, relevance)             [10 pts]
+  2. Meta description (length, keyword usage, relevance)          [10 pts]
+  3. Keyword optimisation (placement, frequency, relevance)       [20 pts]
+  4. Heading structure (H1, H2, H3 hierarchy)                     [10 pts]
+  5. Search intent and content relevance                          [15 pts]
+  6. Content quality and readability                              [15 pts]
+  7. Internal linking                                             [5 pts]
+  8. Image optimisation and alt text                              [5 pts]
+  9. Trust and credibility                                        [10 pts]
+  Total:                                                         [100 pts]
+
+Uses a hybrid evaluation model:
+  - Deterministic Python checks for exact lengths, keyword placement,
+    heading hierarchy, keyword density, internal links, alt text, banned words.
+  - LLM qualitative evaluation for search intent alignment, topical depth,
+    readability nuance, and authentic trustworthiness.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import re
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from app.models.traditional_seo import (
+    DimensionDetail,
+    TraditionalSEOAssessment,
+    TraditionalSEORecommendation,
+)
+from app.services.llm_client import structured_extraction
+from app.services.validation import AU_ENGLISH_PAIRS, BANNED_WORDS
+
+logger = logging.getLogger(__name__)
+
+
+# -----------------------------------------------------------------------------
+# Dimension Weights & Helpers
+# -----------------------------------------------------------------------------
+
+DIMENSION_WEIGHTS = {
+    "seo_title": 10,
+    "meta_description": 10,
+    "keyword_optimisation": 20,
+    "heading_structure": 10,
+    "search_intent": 15,
+    "content_quality": 15,
+    "internal_linking": 5,
+    "image_optimisation": 5,
+    "trust_credibility": 10,
+}
+
+DIMENSION_NAMES = {
+    "seo_title": "SEO Title",
+    "meta_description": "Meta Description",
+    "keyword_optimisation": "Keyword Optimisation",
+    "heading_structure": "Heading Structure",
+    "search_intent": "Search Intent & Content Relevance",
+    "content_quality": "Content Quality & Readability",
+    "internal_linking": "Internal Linking",
+    "image_optimisation": "Image Optimisation & Alt Text",
+    "trust_credibility": "Trust & Credibility",
+}
+
+
+def _calc_grade(score: int) -> str:
+    """Calculate letter grade from overall score out of 100."""
+    if score >= 90:
+        return "A"
+    if score >= 80:
+        return "B"
+    if score >= 70:
+        return "C"
+    if score >= 60:
+        return "D"
+    return "F"
+
+
+def _verdict_from_pct(pct: float) -> str:
+    if pct >= 80:
+        return "Good"
+    if pct >= 60:
+        return "Needs Improvement"
+    return "Critical Issue"
+
+
+# -----------------------------------------------------------------------------
+# Deterministic Evaluators
+# -----------------------------------------------------------------------------
+
+def _matches_kw(text: str, kw: str) -> bool:
+    """Check if text contains the keyword directly or with common stop words."""
+    if not kw or not text:
+        return False
+    lower_text = text.lower()
+    lower_kw = kw.lower().strip()
+    if lower_kw in lower_text:
+        return True
+    tokens = [re.escape(w) for w in lower_kw.split() if w not in ("in", "for", "at", "of", "the", "and", "a", "an")]
+    if len(tokens) >= 2:
+        pattern = r"\b" + r"\b(?:\s+\w+)?\s+\b".join(tokens) + r"\b"
+        return bool(re.search(pattern, lower_text))
+    return False
+
+
+def evaluate_seo_title(
+    title: str,
+    primary_kw: str,
+    weight: int = 10,
+) -> DimensionDetail:
+    """Evaluate SEO title: character length (50-65), keyword placement, and brand."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    clean_title = (title or "").strip()
+    title_len = len(clean_title)
+
+    if not clean_title:
+        deductions.append("Missing SEO title tag (lost 10 pts).")
+        issues.append("No title tag specified for this case study.")
+        return DimensionDetail(
+            key="seo_title",
+            name=DIMENSION_NAMES["seo_title"],
+            weight=weight,
+            score=0.0,
+            percentage=0.0,
+            verdict="Critical Issue",
+            summary="Title tag is missing entirely.",
+            good_practices=[],
+            issues=issues,
+            examples=[],
+            deductions=deductions,
+        )
+
+    examples.append(f'Current Title: "{clean_title}" ({title_len} characters)')
+
+    # 1. Length (4 pts)
+    if 50 <= title_len <= 65:
+        score += 4.0
+        good.append(f"Title length ({title_len} chars) is optimal (50–65 chars).")
+    elif 40 <= title_len < 50:
+        score += 2.5
+        issues.append(f"Title length ({title_len} chars) is slightly short (aim for 50–65).")
+        deductions.append("Title slightly short (-1.5 pts).")
+    elif 65 < title_len <= 75:
+        score += 2.5
+        issues.append(f"Title length ({title_len} chars) slightly exceeds 65 characters and may truncate in SERPs.")
+        deductions.append("Title slightly long (-1.5 pts).")
+    else:
+        score += 1.0
+        if title_len < 40:
+            issues.append(f"Title length ({title_len} chars) is significantly too short (recommended: 50–65 chars).")
+            deductions.append("Title length significantly too short (-3 pts).")
+        else:
+            issues.append(f"Title length ({title_len} chars) is excessively long (recommended: 50–65 chars).")
+            deductions.append("Title length excessively long (-3 pts).")
+
+    # 2. Keyword Placement (4 pts)
+    kw_clean = (primary_kw or "").strip().lower()
+    lower_title = clean_title.lower()
+
+    if kw_clean:
+        idx = lower_title.find(kw_clean)
+        if idx != -1 and idx <= 15:
+            score += 4.0
+            good.append(f"Primary keyword '{primary_kw}' appears near the beginning of the title tag.")
+        elif idx != -1:
+            score += 2.5
+            issues.append(f"Primary keyword '{primary_kw}' appears in the title but is not front-loaded.")
+            deductions.append("Keyword not placed at the start of title (-1.5 pts).")
+        elif _matches_kw(lower_title, kw_clean):
+            score += 3.5
+            good.append(f"Primary keyword phrase matches in the title tag.")
+        else:
+            tokens = [w for w in kw_clean.split() if len(w) > 3]
+            matched = [w for w in tokens if w in lower_title]
+            if len(matched) >= len(tokens) * 0.5 and tokens:
+                score += 1.5
+                issues.append(f"Only partial keyword terms ({', '.join(matched)}) found in title tag.")
+                deductions.append("Incomplete primary keyword in title (-2.5 pts).")
+            else:
+                score += 0.0
+                issues.append(f"Primary keyword '{primary_kw}' is missing from the title tag.")
+                deductions.append("Primary keyword missing from title (-4 pts).")
+    else:
+        score += 1.0
+        issues.append("No primary keyword specified to assess title keyword placement.")
+        deductions.append("No primary keyword defined (-3 pts).")
+
+    # 3. Brand presence (2 pts)
+    if "jaarvis" in lower_title:
+        score += 2.0
+        good.append("Includes Jaarvis brand name.")
+    else:
+        score += 0.5
+        issues.append("Missing 'Jaarvis' brand marker (e.g. '| Jaarvis Case Study').")
+        deductions.append("Brand name missing from title (-1.5 pts).")
+
+    score = min(float(weight), round(score, 1))
+    pct = round((score / weight) * 100, 1)
+
+    return DimensionDetail(
+        key="seo_title",
+        name=DIMENSION_NAMES["seo_title"],
+        weight=weight,
+        score=score,
+        percentage=pct,
+        verdict=_verdict_from_pct(pct),
+        summary=f"Title is {title_len} chars with {score}/{weight} points earned.",
+        good_practices=good,
+        issues=issues,
+        examples=examples,
+        deductions=deductions,
+    )
+
+
+def evaluate_meta_description(
+    meta_desc: str,
+    primary_kw: str,
+    secondary_kws: list[str],
+    weight: int = 10,
+) -> DimensionDetail:
+    """Evaluate meta description: length (130-155), keyword usage, outcome verbs."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    clean_meta = (meta_desc or "").strip()
+    meta_len = len(clean_meta)
+
+    if not clean_meta:
+        deductions.append("Missing meta description (lost 10 pts).")
+        issues.append("No meta description specified for this case study.")
+        return DimensionDetail(
+            key="meta_description",
+            name=DIMENSION_NAMES["meta_description"],
+            weight=weight,
+            score=0.0,
+            percentage=0.0,
+            verdict="Critical Issue",
+            summary="Meta description is missing entirely.",
+            good_practices=[],
+            issues=issues,
+            examples=[],
+            deductions=deductions,
+        )
+
+    examples.append(f'Current Meta: "{clean_meta}" ({meta_len} characters)')
+
+    # 1. Length (4 pts)
+    if 130 <= meta_len <= 155:
+        score += 4.0
+        good.append(f"Meta description length ({meta_len} chars) is optimal (130–155 chars).")
+    elif 110 <= meta_len < 130:
+        score += 2.5
+        issues.append(f"Meta description ({meta_len} chars) is slightly short (aim for 130–155).")
+        deductions.append("Meta description slightly short (-1.5 pts).")
+    elif 155 < meta_len <= 170:
+        score += 2.5
+        issues.append(f"Meta description ({meta_len} chars) exceeds 155 chars and will be truncated in search snippets.")
+        deductions.append("Meta description exceeds 155 chars (-1.5 pts).")
+    else:
+        score += 1.0
+        issues.append(f"Meta description ({meta_len} chars) is significantly out of recommended bounds.")
+        deductions.append("Meta description length poor (-3 pts).")
+
+    # 2. Keyword Presence (3.5 pts)
+    lower_meta = clean_meta.lower()
+    kw_clean = (primary_kw or "").strip().lower()
+
+    if kw_clean and (kw_clean in lower_meta or _matches_kw(lower_meta, kw_clean)):
+        score += 2.5
+        good.append(f"Primary keyword '{primary_kw}' is included in the meta description.")
+    elif kw_clean:
+        issues.append(f"Primary keyword '{primary_kw}' is missing from the meta description.")
+        deductions.append("Primary keyword missing from meta description (-2.5 pts).")
+
+    # Check secondary keywords
+    found_sec = [s for s in (secondary_kws or []) if _matches_kw(lower_meta, s)]
+    if found_sec:
+        score += 1.0
+        good.append(f"Secondary keyword ('{found_sec[0]}') reinforced in meta description.")
+    elif secondary_kws:
+        score += 0.5
+    found_sec = [s for s in (secondary_kws or []) if s.strip().lower() in lower_meta]
+    if found_sec:
+        score += 1.0
+        good.append(f"Secondary keyword ({found_sec[0]}) reinforced in meta description.")
+    elif secondary_kws:
+        score += 0.5
+
+    # 3. Value Proposition / Outcome orientation (2.5 pts)
+    outcome_words = ["helped", "delivered", "reduced", "improved", "automated", "built", "optimised", "engineered", "achieved"]
+    matched_outcomes = [w for w in outcome_words if w in lower_meta]
+    if matched_outcomes:
+        score += 2.5
+        good.append(f"Includes action/outcome terms ('{matched_outcomes[0]}') to encourage search clicks.")
+    else:
+        score += 1.0
+        issues.append("Meta description lacks concrete outcome or action verbs.")
+        deductions.append("Meta description lacks action/outcome orientation (-1.5 pts).")
+
+    score = min(float(weight), round(score, 1))
+    pct = round((score / weight) * 100, 1)
+
+    return DimensionDetail(
+        key="meta_description",
+        name=DIMENSION_NAMES["meta_description"],
+        weight=weight,
+        score=score,
+        percentage=pct,
+        verdict=_verdict_from_pct(pct),
+        summary=f"Meta description is {meta_len} chars with {score}/{weight} points earned.",
+        good_practices=good,
+        issues=issues,
+        examples=examples,
+        deductions=deductions,
+    )
+
+
+def evaluate_keyword_optimisation(
+    content: str,
+    title: str,
+    primary_kw: str,
+    secondary_kws: list[str],
+    weight: int = 20,
+) -> DimensionDetail:
+    """Evaluate keyword placement, frequency, density, and stuffing guard."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    kw_clean = (primary_kw or "").strip().lower()
+    if not kw_clean:
+        deductions.append("No target primary keyword provided (lost 18 pts).")
+        issues.append("Primary target keyword is unset. Set a primary keyword to evaluate keyword optimisation.")
+        return DimensionDetail(
+            key="keyword_optimisation",
+            name=DIMENSION_NAMES["keyword_optimisation"],
+            weight=weight,
+            score=2.0,
+            percentage=10.0,
+            verdict="Critical Issue",
+            summary="No primary keyword set for this case study.",
+            good_practices=[],
+            issues=issues,
+            examples=[],
+            deductions=deductions,
+        )
+
+    lower_content = content.lower()
+    words = lower_content.split()
+    word_count = len(words)
+    kw_words = kw_clean.split()
+    kw_len = len(kw_words)
+
+    # Count occurrences
+    kw_count = 0
+    for i in range(len(words) - kw_len + 1):
+        if words[i : i + kw_len] == kw_words:
+            kw_count += 1
+
+    density = (kw_count * kw_len / max(1, word_count)) * 100
+    examples.append(f"Primary Keyword: '{primary_kw}' | Count: {kw_count} times | Density: {density:.2f}% | Total words: {word_count}")
+
+    # 1. Placement in Title (3 pts)
+    if (title or "").lower().find(kw_clean) != -1:
+        score += 3.0
+        good.append(f"Primary keyword present in SEO title.")
+    else:
+        issues.append(f"Primary keyword '{primary_kw}' not found in SEO title.")
+        deductions.append("Primary keyword missing in title (-3 pts).")
+
+    # 2. Placement in H1 (4 pts)
+    h1_matches = re.findall(r"^#\s+(.+)$", content, re.MULTILINE)
+    h1_has_kw = any(kw_clean in h.lower() for h in h1_matches)
+    if h1_has_kw:
+        score += 4.0
+        good.append(f"Primary keyword integrated naturally in H1 heading.")
+    else:
+        issues.append(f"Primary keyword '{primary_kw}' missing from H1 heading.")
+        deductions.append("Primary keyword missing in H1 (-4 pts).")
+
+    # 3. Placement in Introduction (first 120 words) (4 pts)
+    intro_words = " ".join(words[:120])
+    if kw_clean in intro_words:
+        score += 4.0
+        good.append("Primary keyword appears within the opening paragraph (first 100 words).")
+    else:
+        issues.append(f"Primary keyword '{primary_kw}' does not appear in the opening paragraph.")
+        deductions.append("Primary keyword not introduced early in opening section (-4 pts).")
+
+    # 4. Placement in H2 Subheadings (3 pts)
+    h2_matches = re.findall(r"^##\s+(.+)$", content, re.MULTILINE)
+    h2_has_kw = any(kw_clean in h.lower() for h in h2_matches)
+    if h2_has_kw:
+        score += 3.0
+        good.append("Primary keyword appears in at least one H2 subheading.")
+    else:
+        # Check partial
+        tokens = [w for w in kw_words if len(w) > 3]
+        partial_h2 = any(any(t in h.lower() for t in tokens) for h in h2_matches)
+        if partial_h2:
+            score += 1.5
+            good.append("Related terms of primary keyword found in H2 subheadings.")
+        else:
+            issues.append(f"Primary keyword '{primary_kw}' not found in any H2 subheadings.")
+            deductions.append("Primary keyword absent from H2 subheadings (-3 pts).")
+
+    # 5. Frequency & Density (3 pts)
+    if 0.6 <= density <= 2.2:
+        score += 3.0
+        good.append(f"Keyword density ({density:.2f}%) is in the natural, safe zone (0.6%–2.2%).")
+    elif kw_count > 0 and density < 0.6:
+        score += 1.5
+        issues.append(f"Keyword density ({density:.2f}%) is slightly low — consider using the keyword 1–2 more times.")
+        deductions.append("Keyword density slightly low (-1.5 pts).")
+    elif density > 2.5:
+        score += 0.5
+        issues.append(f"Keyword density ({density:.2f}%) is too high (> 2.5%) — risk of keyword stuffing.")
+        deductions.append("Keyword density exceeds safe threshold (-2.5 pts).")
+    elif kw_count == 0:
+        issues.append(f"Primary keyword '{primary_kw}' never appears in body content.")
+        deductions.append("Primary keyword completely absent in body text (-3 pts).")
+
+    # 6. Secondary Keywords (3 pts)
+    if secondary_kws:
+        found_sec = [s for s in secondary_kws if s.strip().lower() in lower_content]
+        if len(found_sec) >= min(2, len(secondary_kws)):
+            score += 3.0
+            good.append(f"Secondary keywords supported ({', '.join(found_sec)}).")
+        elif len(found_sec) > 0:
+            score += 2.0
+            good.append(f"Secondary keyword '{found_sec[0]}' present in content.")
+        else:
+            issues.append(f"None of the {len(secondary_kws)} secondary keywords appear in the draft.")
+            deductions.append("Secondary keywords not incorporated (-2 pts).")
+    else:
+        score += 2.0
+
+    score = min(float(weight), round(score, 1))
+    pct = round((score / weight) * 100, 1)
+
+    return DimensionDetail(
+        key="keyword_optimisation",
+        name=DIMENSION_NAMES["keyword_optimisation"],
+        weight=weight,
+        score=score,
+        percentage=pct,
+        verdict=_verdict_from_pct(pct),
+        summary=f"Keyword '{primary_kw}' density {density:.2f}% with {score}/{weight} points earned.",
+        good_practices=good,
+        issues=issues,
+        examples=examples,
+        deductions=deductions,
+    )
+
+
+def evaluate_heading_structure(
+    content: str,
+    weight: int = 10,
+) -> DimensionDetail:
+    """Evaluate heading hierarchy: single H1, presence of H2/H3, structure logical flow."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    h1_matches = re.findall(r"^#\s+(.+)$", content, re.MULTILINE)
+    h2_matches = re.findall(r"^##\s+(.+)$", content, re.MULTILINE)
+    h3_matches = re.findall(r"^###\s+(.+)$", content, re.MULTILINE)
+
+    examples.append(f"Headings found: {len(h1_matches)} H1, {len(h2_matches)} H2, {len(h3_matches)} H3.")
+
+    # 1. H1 Count (4 pts)
+    if len(h1_matches) == 1:
+        score += 4.0
+        good.append(f'Exactly one H1 heading found: "{h1_matches[0]}".')
+    elif len(h1_matches) > 1:
+        score += 1.5
+        issues.append(f"Multiple H1 headings ({len(h1_matches)}) detected. Search engines expect a single H1 per page.")
+        deductions.append(f"Multiple H1 headings detected (-2.5 pts).")
+    else:
+        issues.append("No H1 heading found in the content.")
+        deductions.append("Missing H1 heading (-4 pts).")
+
+    # 2. H2 Sections (4 pts)
+    if len(h2_matches) >= 3:
+        score += 4.0
+        good.append(f"Strong content hierarchy with {len(h2_matches)} H2 subheadings organizing the narrative.")
+    elif len(h2_matches) in (1, 2):
+        score += 2.5
+        issues.append(f"Only {len(h2_matches)} H2 subheadings found — case studies benefit from distinct sections (Challenge, Solution, Results, Architecture).")
+        deductions.append("Insufficient H2 subheadings (-1.5 pts).")
+    else:
+        issues.append("No H2 subheadings found to organize the content.")
+        deductions.append("Missing H2 subheadings (-4 pts).")
+
+    # 3. Hierarchy flow & formatting (2 pts)
+    if len(h3_matches) > 0 and len(h2_matches) == 0:
+        issues.append("H3 headings appear without any preceding H2 (skipped hierarchy).")
+        deductions.append("Skipped heading hierarchy (-2 pts).")
+    elif len(h2_matches) >= 2:
+        score += 2.0
+        good.append("Clean heading hierarchy without skipped heading levels.")
+    else:
+        score += 1.0
+
+    score = min(float(weight), round(score, 1))
+    pct = round((score / weight) * 100, 1)
+
+    return DimensionDetail(
+        key="heading_structure",
+        name=DIMENSION_NAMES["heading_structure"],
+        weight=weight,
+        score=score,
+        percentage=pct,
+        verdict=_verdict_from_pct(pct),
+        summary=f"{len(h1_matches)} H1 and {len(h2_matches)} H2s evaluated with {score}/{weight} points earned.",
+        good_practices=good,
+        issues=issues,
+        examples=examples,
+        deductions=deductions,
+    )
+
+
+def evaluate_internal_linking(
+    content: str,
+    seo_metadata: dict,
+    weight: int = 5,
+) -> DimensionDetail:
+    """Evaluate internal links to Jaarvis service/solution pages."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    # Find markdown links: [text](url)
+    md_links = re.findall(r"\[([^\]]+)\]\(([^)]+)\)", content)
+    metadata_links = seo_metadata.get("internal_links", []) if seo_metadata else []
+
+    total_links = len(md_links) + len(metadata_links)
+    examples.append(f"Internal links found in content: {len(md_links)} | In metadata: {len(metadata_links)}")
+
+    if len(md_links) >= 2 or (len(md_links) >= 1 and len(metadata_links) >= 1):
+        score = 5.0
+        good.append("Includes 2+ internal links connecting case study to Jaarvis service offerings.")
+        for anchor, url in md_links[:3]:
+            good.append(f"Linked: '{anchor}' → `{url}`")
+    elif len(md_links) == 1 or len(metadata_links) >= 2:
+        score = 3.5
+        good.append("Has at least one internal service link.")
+        issues.append("Consider adding 1–2 more contextual internal links to relevant Jaarvis practice areas.")
+        deductions.append("Fewer than 2 internal links in draft body (-1.5 pts).")
+    elif len(metadata_links) == 1:
+        score = 2.0
+        issues.append("Internal links are suggested in metadata but not embedded in markdown content.")
+        deductions.append("Internal links not yet inserted into content body (-3 pts).")
+    else:
+        score = 0.5
+        issues.append("No internal links found linking to Jaarvis service pages.")
+        deductions.append("Missing internal links (-4.5 pts).")
+
+    score = min(float(weight), round(score, 1))
+    pct = round((score / weight) * 100, 1)
+
+    return DimensionDetail(
+        key="internal_linking",
+        name=DIMENSION_NAMES["internal_linking"],
+        weight=weight,
+        score=score,
+        percentage=pct,
+        verdict=_verdict_from_pct(pct),
+        summary=f"{total_links} internal link(s) found with {score}/{weight} points earned.",
+        good_practices=good,
+        issues=issues,
+        examples=examples,
+        deductions=deductions,
+    )
+
+
+def evaluate_image_optimisation(
+    content: str,
+    image_briefs: list[dict],
+    primary_kw: str,
+    weight: int = 5,
+) -> DimensionDetail:
+    """Evaluate image briefs, placements, and alt text."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    briefs = image_briefs or []
+    examples.append(f"Image & diagram briefs defined: {len(briefs)}")
+
+    if len(briefs) >= 2:
+        score += 3.0
+        good.append(f"Includes {len(briefs)} visual asset briefs (e.g. architecture diagram, workflow showcase).")
+    elif len(briefs) == 1:
+        score += 2.0
+        good.append("Includes 1 image brief.")
+        issues.append("Add a secondary visual brief (e.g. solution architecture diagram).")
+        deductions.append("Only 1 visual brief (-1 pt).")
+    else:
+        issues.append("No image or diagram briefs defined for this case study.")
+        deductions.append("No image briefs or visual plans (-3.5 pts).")
+
+    # Check alt text quality
+    alt_texts = [b.get("alt_text", "") for b in briefs if b.get("alt_text")]
+    if alt_texts:
+        examples.append(f"Sample Alt Text: '{alt_texts[0]}'")
+        avg_len = sum(len(a) for a in alt_texts) / len(alt_texts)
+        if 20 <= avg_len <= 125:
+            score += 2.0
+            good.append("Image alt text is descriptive and properly sized for accessibility and SEO.")
+        else:
+            score += 1.0
+            issues.append(f"Image alt text length ({int(avg_len)} chars avg) should be between 20–125 characters.")
+            deductions.append("Alt text too short or overly long (-1 pt).")
+    elif briefs:
+        issues.append("Image briefs are missing descriptive alt text.")
+        deductions.append("Image briefs lack alt text (-2 pts).")
+
+    score = min(float(weight), round(score, 1))
+    pct = round((score / weight) * 100, 1)
+
+    return DimensionDetail(
+        key="image_optimisation",
+        name=DIMENSION_NAMES["image_optimisation"],
+        weight=weight,
+        score=score,
+        percentage=pct,
+        verdict=_verdict_from_pct(pct),
+        summary=f"{len(briefs)} image brief(s) evaluated with {score}/{weight} points earned.",
+        good_practices=good,
+        issues=issues,
+        examples=examples,
+        deductions=deductions,
+    )
+
+
+def evaluate_content_quality_deterministic(
+    content: str,
+    weight: int = 15,
+) -> tuple[float, list[str], list[str], list[str], list[str]]:
+    """Deterministic portion of content quality: length, banned words, AU spelling."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    words = content.split()
+    word_count = len(words)
+    examples.append(f"Word count: {word_count} words")
+
+    # 1. Word count (5 pts)
+    if 800 <= word_count <= 1600:
+        score += 5.0
+        good.append(f"Word count ({word_count}) matches B2B technology case study depth standard (800–1,500 words).")
+    elif 600 <= word_count < 800:
+        score += 3.5
+        issues.append(f"Word count ({word_count}) is somewhat brief — expand project challenge and technical solution.")
+        deductions.append("Word count slightly brief (-1.5 pts).")
+    elif 1600 < word_count <= 2200:
+        score += 3.5
+        good.append(f"In-depth case study ({word_count} words).")
+    elif word_count < 600:
+        score += 1.5
+        issues.append(f"Word count ({word_count}) is too short for a credible B2B case study (minimum 800 words).")
+        deductions.append("Word count significantly below standard (-3.5 pts).")
+    else:
+        score += 2.5
+        issues.append(f"Word count ({word_count}) is excessively long — consider tightening.")
+        deductions.append("Excessive word count (-2.5 pts).")
+
+    # 2. Banned vocabulary checks (4 pts)
+    lower = content.lower()
+    found_banned = []
+    for banned in BANNED_WORDS:
+        pattern = r"\b" + re.escape(banned) + r"\b"
+        if re.search(pattern, lower):
+            found_banned.append(banned)
+
+    if not found_banned:
+        score += 4.0
+        good.append("Complies with Jaarvis brand guidelines: zero banned marketing buzzwords.")
+    else:
+        score += max(0.0, 4.0 - (len(found_banned) * 1.5))
+        issues.append(f"Contains banned hype terms: {', '.join(repr(w) for w in found_banned[:4])}.")
+        deductions.append(f"Banned buzzwords detected ({', '.join(found_banned[:3])}) (-{min(4.0, len(found_banned) * 1.5)} pts).")
+
+    # 3. Australian English spelling (3 pts)
+    found_us = []
+    for us_word, au_word in AU_ENGLISH_PAIRS:
+        pattern = r"\b" + re.escape(us_word) + r"\b"
+        if re.search(pattern, lower):
+            found_us.append(f"'{us_word}' → '{au_word}'")
+
+    if not found_us:
+        score += 3.0
+        good.append("Consistently adheres to Australian English spelling standards.")
+    else:
+        score += max(0.5, 3.0 - (len(found_us) * 1.0))
+        issues.append(f"US English spelling detected: {', '.join(found_us[:3])}.")
+        deductions.append(f"US English spellings detected (-{min(2.5, len(found_us) * 1.0)} pts).")
+
+    return score, good, issues, examples, deductions
+
+
+def evaluate_trust_credibility_deterministic(
+    content: str,
+    weight: int = 10,
+) -> tuple[float, list[str], list[str], list[str], list[str]]:
+    """Deterministic portion of trust & credibility: metrics, unconfirmed claims."""
+    score = 0.0
+    good: list[str] = []
+    issues: list[str] = []
+    examples: list[str] = []
+    deductions: list[str] = []
+
+    # 1. Quantified results and metrics (5 pts)
+    # Look for %, numbers with units (hours, days, $, ms, etc.)
+    has_pct = bool(re.search(r"\b\d+%", content))
+    has_numbers = bool(re.search(r"\b\d+(\.\d+)?\s*(x|times|hours|days|weeks|months|reduction|increase|improvement|savings)\b", content, re.I))
+
+    if has_pct and has_numbers:
+        score += 5.0
+        good.append("Strong quantitative evidence: includes measurable percentages and operational metrics.")
+    elif has_pct or has_numbers:
+        score += 3.5
+        good.append("Includes some quantifiable metrics.")
+        issues.append("Strengthen outcomes by adding additional verified business metrics.")
+    else:
+        score += 1.0
+        issues.append("Lacks concrete numerical evidence (percentages, operational hours saved, or efficiency gains).")
+        deductions.append("No quantitative outcome metrics found (-4 pts).")
+
+    # 2. Check for [CONFIRM] tags (3 pts)
+    confirm_tags = re.findall(r"\[CONFIRM[^\]]*\]", content, re.IGNORECASE)
+    if confirm_tags:
+        examples.append(f"Unconfirmed claims flagged: {len(confirm_tags)}")
+        issues.append(f"{len(confirm_tags)} unverified claim(s) flagged with [CONFIRM] — requires stakeholder sign-off.")
+        deductions.append(f"Contains {len(confirm_tags)} unverified claim(s) marked [CONFIRM] (-1.5 pts).")
+        score += 1.5
+    else:
+        score += 3.0
+        good.append("All claims are verified with zero unconfirmed tags remaining.")
+
+    # 3. Honest advice / Trade-offs mentioned (2 pts)
+    lower = content.lower()
+    trade_off_markers = ["honest advice", "trade-off", "tradeoff", "we advised", "alternative", "recommended against", "vendor-neutral"]
+    if any(m in lower for m in trade_off_markers):
+        score += 2.0
+        good.append("Highlights genuine consultant trade-offs and vendor-neutral advice.")
+    else:
+        score += 1.0
+
+    return score, good, issues, examples, deductions
+
+
+# -----------------------------------------------------------------------------
+# LLM Semantic Evaluator (Hybrid Layer)
+# -----------------------------------------------------------------------------
+
+async def run_llm_semantic_evaluation(
+    content: str,
+    title: str,
+    meta_desc: str,
+    primary_kw: str,
+    secondary_kws: list[str],
+) -> dict:
+    """Run structured LLM analysis on search intent, depth, readability, and evidence quality."""
+    schema = """
+{
+  "search_intent_score": 13.5,
+  "search_intent_summary": "one-sentence assessment of search intent",
+  "search_intent_good": ["point 1"],
+  "search_intent_issues": ["point 1"],
+  "content_quality_score": 2.5,
+  "content_quality_summary": "one-sentence assessment of narrative flow and depth",
+  "content_quality_good": ["point 1"],
+  "content_quality_issues": ["point 1"],
+  "trust_credibility_score": 1.5,
+  "trust_credibility_summary": "one-sentence assessment of credibility",
+  "trust_credibility_good": ["point 1"],
+  "trust_credibility_issues": ["point 1"],
+  "specific_examples": ["quote or concrete observation from draft"],
+  "recommendations": [
+    {
+      "priority": "high",
+      "dimension": "Search Intent & Content Relevance",
+      "recommendation": "Clear instruction",
+      "fix": "Specific text or placement adjustment",
+      "example": "Where in the draft"
+    }
+  ]
+}
+"""
+
+    prompt = f"""You are a senior technical SEO auditor evaluating an unpublished Jaarvis Technologies B2B case study.
+Evaluate the content strictly against traditional on-page SEO, commercial search intent, and editorial credibility.
+
+Metadata:
+- Title Tag: "{title}"
+- Meta Description: "{meta_desc}"
+- Primary Target Keyword: "{primary_kw}"
+- Secondary Keywords: {secondary_kws}
+
+Content:
+\"\"\"
+{content[:4000]}
+\"\"\"
+
+Evaluation instructions:
+1. Search Intent & Content Relevance (Max 15 pts):
+   - Does this satisfy commercial/transactional B2B search intent for technology buyers?
+   - Is the problem-solution-outcome narrative clear and relevant to Australian enterprise buyers?
+   - Score out of 15.0.
+
+2. Content Quality & Readability (Qualitative modifier, Max 3.0 pts):
+   - Assess readability, narrative flow, paragraph scannability, and plain language delivery.
+   - Score out of 3.0.
+
+3. Trust & Credibility (Qualitative modifier, Max 2.0 pts):
+   - Assess authentic evidence, technical depth, and believable outcomes (no hyperbolic puffery).
+   - Score out of 2.0.
+
+4. Provide 3-5 prioritised, highly actionable recommendations for improvement with concrete fixes.
+Be rigorous: do NOT award full marks automatically. Cite specific phrases or headings where relevant."""
+
+    try:
+        data = await structured_extraction(prompt, schema, temperature=0.1)
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        logger.warning("LLM semantic SEO evaluation failed, falling back to deterministic baseline: %s", exc)
+        return {}
+
+
+# -----------------------------------------------------------------------------
+# Main Hybrid Evaluator Function
+# -----------------------------------------------------------------------------
+
+async def evaluate_traditional_seo(
+    content: str,
+    seo_metadata: Optional[dict] = None,
+    primary_keyword: Optional[str] = None,
+    secondary_keywords: Optional[list[str]] = None,
+    image_briefs: Optional[list[dict]] = None,
+) -> TraditionalSEOAssessment:
+    """Evaluate an unpublished case study draft across all 9 traditional SEO dimensions.
+
+    Returns deterministic scores, letter grade, good practices, issues, and prioritised fixes.
+    """
+    seo_meta = seo_metadata or {}
+    title = seo_meta.get("title_tag", "")
+    meta_desc = seo_meta.get("meta_description", "")
+    primary_kw = (primary_keyword or seo_meta.get("primary_keyword", "") or "").strip()
+    secondary_kws = secondary_keywords or []
+    briefs = image_briefs or []
+
+    # 1. Dimension 1: SEO Title (10 pts)
+    dim_title = evaluate_seo_title(title, primary_kw, weight=DIMENSION_WEIGHTS["seo_title"])
+
+    # 2. Dimension 2: Meta Description (10 pts)
+    dim_meta = evaluate_meta_description(meta_desc, primary_kw, secondary_kws, weight=DIMENSION_WEIGHTS["meta_description"])
+
+    # 3. Dimension 3: Keyword Optimisation (20 pts)
+    dim_kw = evaluate_keyword_optimisation(content, title, primary_kw, secondary_kws, weight=DIMENSION_WEIGHTS["keyword_optimisation"])
+
+    # 4. Dimension 4: Heading Structure (10 pts)
+    dim_headings = evaluate_heading_structure(content, weight=DIMENSION_WEIGHTS["heading_structure"])
+
+    # 5. Dimension 7: Internal Linking (5 pts)
+    dim_links = evaluate_internal_linking(content, seo_meta, weight=DIMENSION_WEIGHTS["internal_linking"])
+
+    # 6. Dimension 8: Image Optimisation (5 pts)
+    dim_images = evaluate_image_optimisation(content, briefs, primary_kw, weight=DIMENSION_WEIGHTS["image_optimisation"])
+
+    # 7. Content Quality Deterministic portion (base 12 pts)
+    cq_base, cq_good, cq_issues, cq_examples, cq_deductions = evaluate_content_quality_deterministic(
+        content, weight=12
+    )
+
+    # 8. Trust & Credibility Deterministic portion (base 8 pts)
+    tc_base, tc_good, tc_issues, tc_examples, tc_deductions = evaluate_trust_credibility_deterministic(
+        content, weight=8
+    )
+
+    # 9. LLM Qualitative Evaluation for Intent (15 pts), CQ modifier (3 pts), TC modifier (2 pts)
+    llm_res = await run_llm_semantic_evaluation(
+        content=content,
+        title=title,
+        meta_desc=meta_desc,
+        primary_kw=primary_kw,
+        secondary_kws=secondary_kws,
+    )
+
+    # Search Intent (15 pts)
+    if llm_res.get("search_intent_score") is not None:
+        intent_score = min(15.0, max(0.0, float(llm_res.get("search_intent_score", 10.0))))
+        intent_good = llm_res.get("search_intent_good", ["Aligns with B2B commercial intent."])
+        intent_issues = llm_res.get("search_intent_issues", [])
+        intent_summary = llm_res.get("search_intent_summary", "Commercial search intent evaluated.")
+    else:
+        # Fallback if LLM unavailable
+        has_challenge = "challenge" in content.lower() or "problem" in content.lower()
+        has_solution = "solution" in content.lower() or "delivered" in content.lower()
+        has_outcome = "result" in content.lower() or "outcome" in content.lower()
+        intent_score = 10.5 if (has_challenge and has_solution and has_outcome) else 7.0
+        intent_good = ["Case study includes problem, solution, and outcome framing."] if intent_score > 10 else []
+        intent_issues = ["Ensure solution clearly demonstrates commercial value to prospective buyers."] if intent_score <= 10 else []
+        intent_summary = "Evaluated against B2B commercial search intent criteria."
+
+    intent_pct = round((intent_score / 15.0) * 100, 1)
+    dim_intent = DimensionDetail(
+        key="search_intent",
+        name=DIMENSION_NAMES["search_intent"],
+        weight=DIMENSION_WEIGHTS["search_intent"],
+        score=round(intent_score, 1),
+        percentage=intent_pct,
+        verdict=_verdict_from_pct(intent_pct),
+        summary=intent_summary,
+        good_practices=intent_good,
+        issues=intent_issues,
+        examples=llm_res.get("specific_examples", []),
+        deductions=[f"Intent alignment deductions (-{round(15.0 - intent_score, 1)} pts)."] if intent_score < 14 else [],
+    )
+
+    # Finalise Content Quality (15 pts = 12 deterministic + 3 LLM modifier)
+    cq_modifier = float(llm_res.get("content_quality_score", 2.0)) if llm_res else 2.0
+    cq_modifier = min(3.0, max(0.0, cq_modifier))
+    cq_final = min(15.0, round(cq_base + cq_modifier, 1))
+    cq_pct = round((cq_final / 15.0) * 100, 1)
+    if llm_res.get("content_quality_good"):
+        cq_good.extend(llm_res["content_quality_good"])
+    if llm_res.get("content_quality_issues"):
+        cq_issues.extend(llm_res["content_quality_issues"])
+
+    dim_cq = DimensionDetail(
+        key="content_quality",
+        name=DIMENSION_NAMES["content_quality"],
+        weight=DIMENSION_WEIGHTS["content_quality"],
+        score=cq_final,
+        percentage=cq_pct,
+        verdict=_verdict_from_pct(cq_pct),
+        summary=f"Content quality evaluated with {cq_final}/15 points earned.",
+        good_practices=cq_good,
+        issues=cq_issues,
+        examples=cq_examples,
+        deductions=cq_deductions,
+    )
+
+    # Finalise Trust & Credibility (10 pts = 8 deterministic + 2 LLM modifier)
+    tc_modifier = float(llm_res.get("trust_credibility_score", 1.5)) if llm_res else 1.5
+    tc_modifier = min(2.0, max(0.0, tc_modifier))
+    tc_final = min(10.0, round(tc_base + tc_modifier, 1))
+    tc_pct = round((tc_final / 10.0) * 100, 1)
+    if llm_res.get("trust_credibility_good"):
+        tc_good.extend(llm_res["trust_credibility_good"])
+    if llm_res.get("trust_credibility_issues"):
+        tc_issues.extend(llm_res["trust_credibility_issues"])
+
+    dim_tc = DimensionDetail(
+        key="trust_credibility",
+        name=DIMENSION_NAMES["trust_credibility"],
+        weight=DIMENSION_WEIGHTS["trust_credibility"],
+        score=tc_final,
+        percentage=tc_pct,
+        verdict=_verdict_from_pct(tc_pct),
+        summary=f"Trust and evidence evaluated with {tc_final}/10 points earned.",
+        good_practices=tc_good,
+        issues=tc_issues,
+        examples=tc_examples,
+        deductions=tc_deductions,
+    )
+
+    # Aggregate Dimensions
+    dimension_map: dict[str, DimensionDetail] = {
+        "seo_title": dim_title,
+        "meta_description": dim_meta,
+        "keyword_optimisation": dim_kw,
+        "heading_structure": dim_headings,
+        "search_intent": dim_intent,
+        "content_quality": dim_cq,
+        "internal_linking": dim_links,
+        "image_optimisation": dim_images,
+        "trust_credibility": dim_tc,
+    }
+
+    # Deterministic Overall Score (sum of all 9 dimensions, capped 0-100)
+    raw_total = sum(d.score for d in dimension_map.values())
+    total_score = int(min(100, max(0, round(raw_total))))
+    grade = _calc_grade(total_score)
+
+    # Collect good practices and issues
+    all_good: list[str] = []
+    all_issues: list[str] = []
+    for d in dimension_map.values():
+        all_good.extend(d.good_practices)
+        all_issues.extend(d.issues)
+
+    # Prioritised Recommendations
+    recs: list[TraditionalSEORecommendation] = []
+    if llm_res.get("recommendations"):
+        for r in llm_res["recommendations"]:
+            if isinstance(r, dict) and r.get("recommendation"):
+                recs.append(
+                    TraditionalSEORecommendation(
+                        priority=r.get("priority", "medium"),
+                        dimension=r.get("dimension", "General"),
+                        recommendation=r["recommendation"],
+                        fix=r.get("fix"),
+                        example=r.get("example"),
+                    )
+                )
+
+    # If LLM didn't return recommendations or returned fewer than 3, generate from deterministic issues
+    if len(recs) < 3:
+        for d in dimension_map.values():
+            if d.score < d.weight * 0.8 and d.issues:
+                priority = "high" if d.score < d.weight * 0.5 else "medium"
+                recs.append(
+                    TraditionalSEORecommendation(
+                        priority=priority,
+                        dimension=d.name,
+                        recommendation=d.issues[0],
+                        fix=d.deductions[0] if d.deductions else None,
+                        example=d.examples[0] if d.examples else None,
+                    )
+                )
+
+    # Sort recommendations by priority (high first, then medium, then low)
+    priority_order = {"high": 0, "medium": 1, "low": 2}
+    recs.sort(key=lambda x: priority_order.get(x.priority.lower(), 1))
+
+    return TraditionalSEOAssessment(
+        overall_score=total_score,
+        grade=grade,
+        dimension_scores=dimension_map,
+        good_practices=all_good,
+        issues_requiring_attention=all_issues,
+        prioritised_recommendations=recs,
+        metadata={
+            "word_count": len(content.split()),
+            "title_length": len(title),
+            "meta_length": len(meta_desc),
+            "eval_engine": "hybrid_deterministic_semantic",
+        },
+        assessed_at=datetime.now(timezone.utc).isoformat(),
+        primary_keyword=primary_kw or "Not Specified",
+        secondary_keywords=secondary_kws,
+        word_count=len(content.split()),
+    )
