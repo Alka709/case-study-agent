@@ -25,8 +25,8 @@ logger = logging.getLogger(__name__)
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 # Request timeout and retry limits to prevent 5+ minute hanging on rate limits/timeouts
-_DEFAULT_TIMEOUT = 30.0
-_DEFAULT_MAX_RETRIES = 1
+_DEFAULT_TIMEOUT = 60.0
+_DEFAULT_MAX_RETRIES = 2
 
 _skill_bundle: Optional[SkillBundle] = None
 _llm_client: Optional[AsyncOpenAI] = None
