@@ -4,8 +4,8 @@
 $FRONTEND = Join-Path $PSScriptRoot "frontend"
 Set-Location $FRONTEND
 
-Write-Host "Starting Jaarvis Case Study Agent frontend on http://localhost:5173" -ForegroundColor Cyan
-Write-Host "Make sure the backend is running first on port 8000." -ForegroundColor Yellow
+Write-Host "Starting Jaarvis Case Study Agent frontend on http://localhost:5175" -ForegroundColor Cyan
+Write-Host "Make sure the backend is running first on port 8001." -ForegroundColor Yellow
 Write-Host ""
 
 npm run dev
