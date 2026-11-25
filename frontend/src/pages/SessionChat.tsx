@@ -2,6 +2,22 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import type { Components } from 'react-markdown'
+
+const markdownComponents: Components = {
+  a: ({ node: _node, href, children, ...props }) => {
+    const isExternal = href?.startsWith('http://') || href?.startsWith('https://') || href?.startsWith('//')
+    return (
+      <a
+        href={href}
+        {...props}
+        {...(isExternal ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+      >
+        {children}
+      </a>
+    )
+  },
+}
 import { api } from '../api/client'
 import type { SessionDetail, Message, DraftData, CheckpointData, TraditionalSEOAssessment } from '../types'
 import TraditionalSeoPanel from '../components/TraditionalSeoPanel'
@@ -494,7 +510,7 @@ function ChatMessage({ message }: { message: Message }) {
           <p style={{ margin: 0 }}>{message.content}</p>
         ) : (
           <div className="markdown-content">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{message.content}</ReactMarkdown>
           </div>
         )}
       </div>
@@ -546,7 +562,7 @@ function CheckpointPanel({
       </p>
 
       <div style={styles.checkpointContent} className="markdown-content">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{formatted}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{formatted}</ReactMarkdown>
       </div>
 
       <div style={styles.checkpointActions}>
@@ -627,7 +643,7 @@ function DraftPanel({
       )}
 
       <div style={styles.draftContent} className="markdown-content">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{draft.content}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{draft.content}</ReactMarkdown>
       </div>
 
       {/* SEO metadata */}
