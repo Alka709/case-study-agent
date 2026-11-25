@@ -50,6 +50,12 @@ Only include fields where information was clearly provided or the user indicated
 For declined/N/A fields, set the value to "__declined__".
 Do NOT invent or assume values not stated.
 
+Special rule for project_name: If the previous question asked for the working name or title of the
+project and the user's reply is a short phrase (not a sentence of explanation), treat the entire
+reply as the project_name value. If the reply indicates they don't know yet, are skipping, or is
+vague (e.g. "skip", "not sure", "TBD", "undecided", "I haven't decided"), set it to "__declined__"
+instead.
+
 Fields:
 - project_name: string — name or working title of the project
 - target_audience: string — who the case study is written for (founder/owner vs ops leader etc.)

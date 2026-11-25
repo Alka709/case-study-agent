@@ -135,8 +135,12 @@ def generate_seo_metadata(
         result_highlight = project_data["results_quantitative"][:50]
 
     # Title tag: 50–65 chars
+    # Priority: primary_keyword → project_name → client_name → generic fallback
+    project_name = project_data.get("project_name") or ""
     if primary_kw:
         title_base = f"{primary_kw.title()} | Jaarvis Case Study"
+    elif project_name:
+        title_base = f"{project_name.title()} | Jaarvis Case Study"
     elif client and client != "Client":
         title_base = f"{client} | Jaarvis Case Study"
     else:

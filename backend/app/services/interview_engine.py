@@ -145,6 +145,28 @@ class InterviewEngine:
                     interview_progress, field, TopicState.DECLINED
                 )
 
+        # Fallback: if the last question was about project_name and extraction missed it,
+        # assign the raw message directly — but only when it is a short phrase that is
+        # not a decline/skip signal and not an overly long explanatory sentence.
+        if (
+            last_topic == "project_name"
+            and project_data.get("project_name") is None
+            and "project_name" not in updated_fields
+            and not _is_implicit_decline(user_message)
+            and len(user_message.strip()) <= 60
+            and updates.get("project_name") != "__declined__"
+        ):
+            InterviewStateManager.set_field(
+                project_data, "project_name", user_message.strip(), source="user"
+            )
+            InterviewStateManager.mark_topic(
+                interview_progress, "project_name", TopicState.COMPLETED
+            )
+            updated_fields.append("project_name")
+            logger.debug(
+                "project_name fallback applied: set directly from raw user message."
+            )
+
         # Mark last_topic as asked if it was just the previous question
         if last_topic:
             current_state = InterviewStateManager.get_topic_state(
@@ -348,6 +370,8 @@ def _is_implicit_decline(message: str) -> bool:
         "do not have", "doesn't apply", "does not apply", "not relevant",
         "not sure", "not available", "unsure", "unknown", "next",
         "next step", "pass", "skip question", "proceed", "move on",
+        "undecided", "tbd", "to be decided", "haven't decided",
+        "have not decided", "not decided", "pending", "later",
     }
     return lower in decline_signals or any(lower.startswith(signal + " ") for signal in decline_signals)
 
