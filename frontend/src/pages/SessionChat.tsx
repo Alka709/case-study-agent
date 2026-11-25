@@ -22,7 +22,7 @@ import { api } from '../api/client'
 import type { SessionDetail, Message, DraftData, CheckpointData, TraditionalSEOAssessment } from '../types'
 import TraditionalSeoPanel from '../components/TraditionalSeoPanel'
 
-type Panel = 'chat' | 'checkpoint' | 'draft' | 'seo' | 'traditional_seo'
+type Panel = 'chat' | 'checkpoint' | 'draft' | 'traditional_seo'
 
 export default function SessionChat() {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -40,7 +40,6 @@ export default function SessionChat() {
   const [uploadingFile, setUploadingFile] = useState(false)
   const [revisionText, setRevisionText] = useState('')
   const [revising, setRevising] = useState(false)
-  const [seoData, setSeoData] = useState<import('../types').SEOMetadata | null>(null)
   const [traditionalSeoAssessment, setTraditionalSeoAssessment] = useState<TraditionalSEOAssessment | null>(null)
   const [pollingGeneration, setPollingGeneration] = useState(false)
 
@@ -213,17 +212,6 @@ export default function SessionChat() {
     }
   }
 
-  const handleLoadSEO = async () => {
-    if (!sessionId) return
-    try {
-      const data = await api.getSEOMetadata(sessionId)
-      setSeoData(data.metadata)
-      setActivePanel('seo')
-    } catch (err: unknown) {
-      setError((err as Error).message)
-    }
-  }
-
   const handleRevise = async () => {
     if (!revisionText.trim() || !sessionId) return
     setRevising(true)
@@ -280,7 +268,6 @@ export default function SessionChat() {
           {canShowDraft && (
             <SidebarBtn active={activePanel === 'traditional_seo'} onClick={() => setActivePanel('traditional_seo')} label="SEO Score" icon="🎯" />
           )}
-          <SidebarBtn active={activePanel === 'seo'} onClick={handleLoadSEO} label="SEO" icon="🔍" />
         </nav>
 
         {/* Main panel */}
@@ -337,15 +324,6 @@ export default function SessionChat() {
               onRevisionChange={setRevisionText}
               onRevise={handleRevise}
               sessionId={sessionId!}
-            />
-          )}
-
-          {/* SEO panel */}
-          {activePanel === 'seo' && (
-            <SEOPanel
-              metadata={seoData}
-              sessionId={sessionId!}
-              onUpdate={setSeoData}
             />
           )}
 
@@ -711,124 +689,6 @@ function MetaLen({ len, min, max }: { len: number; min: number; max: number }) {
     <span style={{ fontSize: '0.7rem', marginLeft: '0.4rem', color: ok ? 'var(--color-success)' : 'var(--color-danger)' }}>
       ({len} chars)
     </span>
-  )
-}
-
-function SEOPanel({
-  metadata, sessionId, onUpdate,
-}: {
-  metadata: import('../types').SEOMetadata | null
-  sessionId: string
-  onUpdate: (m: import('../types').SEOMetadata) => void
-}) {
-  const [primaryKw, setPrimaryKw] = useState(metadata?.primary_keyword ?? '')
-  const [saving, setSaving] = useState(false)
-  const [suggestions, setSuggestions] = useState<import('../types').KeywordSuggestions | null>(null)
-  const [loadingSuggestions, setLoadingSuggestions] = useState(false)
-
-  const handleSave = async () => {
-    setSaving(true)
-    try {
-      await api.updateSEOConfig(sessionId, { primary_keyword: primaryKw })
-      const updated = await api.getSEOMetadata(sessionId)
-      onUpdate(updated.metadata)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleSuggest = async () => {
-    setLoadingSuggestions(true)
-    try {
-      const data = await api.getKeywordSuggestions(sessionId)
-      setSuggestions(data.suggestions)
-    } finally {
-      setLoadingSuggestions(false)
-    }
-  }
-
-  return (
-    <div style={styles.panelContainer}>
-      <h2 style={styles.panelTitle}>SEO Configuration</h2>
-
-      <div style={styles.seoForm}>
-        <label htmlFor="primary-kw" style={styles.fieldLabel}>Primary keyword</label>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <input
-            id="primary-kw"
-            value={primaryKw}
-            onChange={(e) => setPrimaryKw(e.target.value)}
-            placeholder="e.g. custom software development melbourne"
-            style={{ flex: 1 }}
-          />
-          <button style={styles.primaryBtn} onClick={handleSave} disabled={saving} aria-label="Save SEO keyword">
-            {saving ? 'Saving…' : 'Save'}
-          </button>
-        </div>
-
-        <button
-          style={{ ...styles.secondaryBtn, marginTop: '0.5rem' }}
-          onClick={handleSuggest}
-          disabled={loadingSuggestions}
-          aria-label="Get keyword suggestions"
-        >
-          {loadingSuggestions ? 'Fetching suggestions…' : '✨ Suggest keywords'}
-        </button>
-
-        {suggestions && (
-          <div style={styles.suggestionsBox}>
-            <div style={{ fontWeight: 600, marginBottom: '0.5rem', fontSize: '0.875rem' }}>Keyword suggestions</div>
-            <div><strong>Primary:</strong> <button style={styles.kwPill} onClick={() => setPrimaryKw(suggestions.primary_keyword)}>{suggestions.primary_keyword}</button></div>
-            <div style={{ marginTop: '0.4rem' }}><strong>Secondary:</strong> {suggestions.secondary_keywords.map((kw) => (
-              <span key={kw} style={styles.kwTag}>{kw}</span>
-            ))}</div>
-            <div style={{ marginTop: '0.4rem', fontSize: '0.775rem', color: 'var(--color-text-muted)' }}>{suggestions.note}</div>
-          </div>
-        )}
-      </div>
-
-      {metadata && (
-        <div style={styles.metadataPreview}>
-          <div style={styles.seoLabel}>Generated Metadata Preview</div>
-          <table style={{ width: '100%', fontSize: '0.825rem', borderCollapse: 'collapse' }}>
-            <tbody>
-              {[
-                ['Title tag', `${metadata.title_tag} (${metadata.char_count.title} chars)`],
-                ['Meta description', `${metadata.meta_description} (${metadata.char_count.meta} chars)`],
-                ['URL slug', metadata.url_slug],
-                ['H1', metadata.h1],
-                ['Canonical', metadata.canonical_url],
-              ].map(([label, value]) => (
-                <tr key={label}>
-                  <td style={{ padding: '0.3rem 0.5rem', fontWeight: 600, whiteSpace: 'nowrap', color: 'var(--color-text-muted)', width: 140 }}>{label}</td>
-                  <td style={{ padding: '0.3rem 0.5rem', wordBreak: 'break-word' }}>{value}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          {metadata.internal_links?.length > 0 && (
-            <div style={{ marginTop: '0.75rem' }}>
-              <div style={{ fontWeight: 600, fontSize: '0.825rem', marginBottom: '0.4rem' }}>Suggested internal links</div>
-              {metadata.internal_links.map((link, i) => (
-                <div key={i} style={{ fontSize: '0.8rem', marginBottom: '0.25rem' }}>
-                  <strong>{link.anchor}</strong> → <code>{link.path}</code>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {metadata.audit_notes && metadata.audit_notes.length > 0 && (
-            <div style={{ marginTop: '0.75rem' }}>
-              <div style={{ fontWeight: 600, fontSize: '0.825rem', marginBottom: '0.4rem', color: 'var(--color-warning)' }}>⚠ Audit recommendations</div>
-              {metadata.audit_notes.map((note, i) => (
-                <div key={i} style={{ fontSize: '0.8rem', color: '#856404' }}>{note}</div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
   )
 }
 
