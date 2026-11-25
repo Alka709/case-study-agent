@@ -72,9 +72,9 @@ MOCK_INTERVIEW_REPLY = (
 )
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def mock_llm():
-    """Patch all LLM calls so tests do not require an OpenAI key."""
+    """Patch all LLM calls by default so tests do not require an active API key or network."""
     with patch(
         "app.services.llm_client.chat_completion",
         new_callable=AsyncMock,

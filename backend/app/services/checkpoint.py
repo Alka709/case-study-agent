@@ -28,7 +28,7 @@ from app.services.interview_state import (
 
 logger = logging.getLogger(__name__)
 
-# Fields that require extra scrutiny before treating as verified
+# Fields that require user confirmation before publication (presented at checkpoint)
 VERIFICATION_REQUIRED_FIELDS = {
     "results_quantitative",
     "client_feedback",
@@ -39,6 +39,33 @@ VERIFICATION_REQUIRED_FIELDS = {
 AFFIRMATIVE_PERMISSION_VALUES = {
     True, "true", "yes", "confirmed", "approved", "granted", "permitted", "public"
 }
+
+
+def confirm_all_populated_fields(project_data: dict) -> dict:
+    """Explicitly confirm ALL populated information collected in project_data.
+
+    When the user confirms the checkpoint ('Confirm and Generate'), treat this as
+    explicit confirmation of all information collected during the interview and
+    presented at the checkpoint, including:
+      - results_quantitative
+      - client_feedback
+      - client_name
+      - client_naming_permission
+      - All other populated fields.
+
+    Updates their evidence status to 'user_confirmed'.
+    Preserves editorial accuracy: empty/None or declined fields are NOT modified
+    or invented.
+    """
+    evidence = project_data.setdefault("_evidence", {})
+    sources = project_data.setdefault("_sources", {})
+    for topic in INTERVIEW_TOPICS:
+        val = project_data.get(topic)
+        if val is not None and val != "__declined__":
+            evidence[topic] = "user_confirmed"
+            if topic not in sources:
+                sources[topic] = "user_confirmed"
+    return project_data
 
 
 def generate_checkpoint(
@@ -75,11 +102,10 @@ def generate_checkpoint(
             continue
 
         ev_level = evidence.get(topic, "unverified")
-        is_high_risk = topic in VERIFICATION_REQUIRED_FIELDS
 
-        # "user_confirmed" evidence is treated as confirmed for non-high-risk fields
-        # but still kept in the unverified section for high-risk fields.
-        if ev_level in {"verified", "user_confirmed"} and not is_high_risk:
+        # "user_confirmed" or "verified" evidence is treated as confirmed across all fields.
+        # No hardcoded exceptions prevent populated fields from becoming user-confirmed.
+        if ev_level in {"verified", "user_confirmed"}:
             verified[topic] = {"value": value, "source": sources.get(topic, "user")}
         else:
             unverified[topic] = {
@@ -195,14 +221,9 @@ async def apply_corrections(
                     value = False
 
         # Layer 2b: Choose the correct evidence level.
-        # High-risk fields (quantitative results, client quotes, client name,
-        # naming permission) must stay "unverified" so they remain [CONFIRM]
-        # flagged in the regenerated checkpoint — even after a user correction.
-        # Other corrections are marked "user_confirmed".
-        if field in VERIFICATION_REQUIRED_FIELDS:
-            evidence_level = "unverified"
-        else:
-            evidence_level = "user_confirmed"
+        # User corrections and confirmations promote fields to 'user_confirmed'.
+        # No hardcoded exceptions prevent fields from becoming user-confirmed.
+        evidence_level = "user_confirmed"
 
         InterviewStateManager.set_field(
             project_data, field, value,

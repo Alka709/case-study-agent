@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 from app.services.checkpoint import (
     VERIFICATION_REQUIRED_FIELDS,
     apply_corrections,
+    confirm_all_populated_fields,
     format_checkpoint_for_display,
     generate_checkpoint,
 )
@@ -96,29 +97,36 @@ def test_checkpoint_includes_seo():
     assert checkpoint["seo"]["primary_keyword"] == "custom software melbourne"
 
 
-def test_user_confirmed_evidence_appears_in_verified_for_non_high_risk():
-    """Fields corrected by the user (evidence='user_confirmed') should appear
-    in the 'verified' section of the checkpoint for non-high-risk fields."""
-    data = _make_full_project_data()
-    progress = _make_full_progress()
-    InterviewStateManager.set_field(
-        data, "client_industry", "Healthcare", evidence_level="user_confirmed"
-    )
-    checkpoint = generate_checkpoint(data, progress, {})
-    assert "client_industry" in checkpoint["verified"]
-
-
-def test_high_risk_field_stays_unverified_after_user_confirmed():
-    """results_quantitative is high-risk — must remain in unverified even when
-    evidence_level is 'user_confirmed'."""
+def test_user_confirmed_evidence_appears_in_verified():
+    """Fields with evidence='user_confirmed' (including results_quantitative) appear
+    in the 'verified' section of the checkpoint without hardcoded exceptions."""
     data = _make_full_project_data()
     progress = _make_full_progress()
     InterviewStateManager.set_field(
         data, "results_quantitative", "40% faster", evidence_level="user_confirmed"
     )
     checkpoint = generate_checkpoint(data, progress, {})
-    assert "results_quantitative" in checkpoint["unverified"]
-    assert "results_quantitative" not in checkpoint["verified"]
+    assert "results_quantitative" in checkpoint["verified"]
+    assert "results_quantitative" not in checkpoint["unverified"]
+
+
+def test_confirm_all_populated_fields():
+    """confirm_all_populated_fields promotes all populated fields to user_confirmed,
+    while preserving empty/unprovided fields."""
+    data = default_project_data()
+    data["client_name"] = "Amity Group"
+    data["results_quantitative"] = "40% reduction in processing time"
+    data["client_feedback"] = "Excellent delivery on schedule"
+    data["client_naming_permission"] = True
+    # business_challenge is left None (unprovided)
+
+    confirm_all_populated_fields(data)
+
+    assert data["_evidence"]["client_name"] == "user_confirmed"
+    assert data["_evidence"]["results_quantitative"] == "user_confirmed"
+    assert data["_evidence"]["client_feedback"] == "user_confirmed"
+    assert data["_evidence"]["client_naming_permission"] == "user_confirmed"
+    assert "business_challenge" not in data["_evidence"]
 
 
 # ---------------------------------------------------------------------------
@@ -207,9 +215,8 @@ async def test_corrections_preserve_verified_evidence():
 
 
 @pytest.mark.asyncio
-async def test_high_risk_correction_stays_user_confirmed_not_verified():
-    """Correcting a high-risk field must set evidence to 'unverified', not 'verified',
-    so it remains [CONFIRM] flagged in the regenerated checkpoint."""
+async def test_high_risk_correction_becomes_user_confirmed():
+    """Correcting a high-risk field sets evidence to 'user_confirmed' without hardcoded exceptions."""
     data = _make_full_project_data()
     progress = _make_full_progress()
     checkpoint = generate_checkpoint(data, progress, {})
@@ -227,8 +234,7 @@ async def test_high_risk_correction_stays_user_confirmed_not_verified():
         )
 
     assert "results_quantitative" in updated
-    # Must NOT be promoted to "verified" — high-risk fields stay unverified
-    assert pd["_evidence"].get("results_quantitative") == "unverified"
+    assert pd["_evidence"].get("results_quantitative") == "user_confirmed"
 
 
 @pytest.mark.asyncio

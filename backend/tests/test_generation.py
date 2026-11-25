@@ -168,3 +168,28 @@ async def test_validation_runs_after_generation():
     # The banned words check should catch 'cutting-edge' and 'seamless'
     banned_warnings = [w for w in warnings if "cutting-edge" in w or "seamless" in w]
     assert len(banned_warnings) >= 1
+
+
+async def test_generate_removes_confirm_markers_for_user_confirmed_fields():
+    """When project fields are user-confirmed, [CONFIRM] markers must be removed from the draft."""
+    from app.services.checkpoint import confirm_all_populated_fields
+    from app.services.generation import generate_case_study
+
+    project = _make_full_project()
+    project["client_feedback"] = "Great work by Jaarvis team."
+    confirm_all_populated_fields(project)
+
+    with patch(
+        "app.services.generation.chat_completion",
+        new_callable=AsyncMock,
+        return_value=MOCK_DRAFT,
+    ):
+        result = await generate_case_study(
+            project_data=project,
+            seo_config={"primary_keyword": "logistics software"},
+            conversation_history=[],
+        )
+
+    # All [CONFIRM] tags should have been stripped
+    assert "[CONFIRM]" not in result["content"]
+    assert len(result["validation"]["unconfirmed_claims"]) == 0

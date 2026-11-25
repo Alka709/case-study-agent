@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Optional
 
 from app.services.interview_state import INTERVIEW_TOPICS, OPTIONAL_TOPICS
@@ -63,6 +64,9 @@ async def generate_case_study(
         max_tokens=8000,
     )
 
+    # Ensure [CONFIRM] markers are removed for user-confirmed fields
+    content = _clean_confirmed_markers(content, project_data)
+
     # Parse sections from the generated content
     sections = _parse_sections(content)
 
@@ -105,7 +109,7 @@ async def revise_case_study(
 You are revising an existing Jaarvis Technologies case study draft.
 Apply ONLY the specific revision instructions provided.
 Do not change sections not mentioned in the revision request.
-Maintain all Jaarvis brand voice rules, Australian English, and [CONFIRM] tags.
+Maintain all Jaarvis brand voice rules and Australian English.
 Do not fabricate new information.
 
 Current SEO target keyword: {seo_metadata.get('primary_keyword', 'not set')}
@@ -126,6 +130,9 @@ Return the full revised case study in the same Markdown format.
         temperature=0.3,
         max_tokens=8000,
     )
+
+    # Ensure [CONFIRM] markers are removed for user-confirmed fields
+    content = _clean_confirmed_markers(content, project_data)
 
     sections = _parse_sections(content)
     draft = {"content": content, "sections": sections}
@@ -150,6 +157,41 @@ Return the full revised case study in the same Markdown format.
 # -----------------------------------------------------------------
 # Internal helpers
 # -----------------------------------------------------------------
+
+def _clean_confirmed_markers(content: str, project_data: dict) -> str:
+    """Ensure [CONFIRM] markers are removed from draft for user-confirmed fields.
+
+    Preserves editorial accuracy: if specific information was never provided
+    (such as an omitted/pending client testimonial), the pending review marker is kept.
+    All confirmed fields have their [CONFIRM] tags removed from the draft.
+    """
+    evidence = project_data.get("_evidence", {})
+
+    # Check if there are any populated fields that remain unverified
+    has_unverified_populated = any(
+        evidence.get(k) == "unverified"
+        for k, v in project_data.items()
+        if not k.startswith("_") and v is not None and v != "__declined__"
+    )
+
+    if not has_unverified_populated:
+        has_testimonial = (
+            project_data.get("client_feedback") is not None
+            and project_data.get("client_feedback") not in {"__declined__", "none", "n/a"}
+        )
+        if has_testimonial:
+            # All fields confirmed; strip all [CONFIRM] tags
+            content = re.sub(r"\s*\[CONFIRM[^\]]*\]", "", content)
+        else:
+            # Testimonial was never provided; keep 'pending review [CONFIRM with client]' only
+            def _keep_pending_quote(match: re.Match) -> str:
+                txt = match.group(0)
+                if "with client" in txt.lower():
+                    return txt
+                return ""
+            content = re.sub(r"\s*\[CONFIRM[^\]]*\]", _keep_pending_quote, content)
+
+    return content
 
 def _build_generation_prompt(project_data: dict, seo_metadata: dict) -> str:
     """Build the detailed generation system suffix."""
@@ -214,7 +256,9 @@ Follow the Jaarvis case study template exactly.
 - Use Australian English throughout.
 - Brand voice: formal, composed, direct, plain-spoken. No buzzwords.
 - Avoid: cutting-edge, seamless, revolutionary, game-changing, robust, one-stop shop.
-- Use numerals for statistics. Tag unconfirmed numbers with [CONFIRM].
+- Use numerals for statistics.
+- All facts provided in Project Data without a [CONFIRM] tag have been verified and confirmed by the user. Do NOT add [CONFIRM] tags to verified facts, numbers, statistics, or client details.
+- Only tag a claim with [CONFIRM] if it explicitly has [CONFIRM] in the Project Data above, or if a client testimonial was omitted/pending review.
 - Include the primary keyword '{seo_metadata.get('primary_keyword', '')}' in:
   - The H1 heading
   - The first 100 words

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.messages import _run_generation
 from app.core.database import get_db
-from app.services.checkpoint import format_checkpoint_for_display
+from app.services.checkpoint import confirm_all_populated_fields, format_checkpoint_for_display
 from app.services.session_service import SessionService
 from app.services.workflow import WorkflowState
 
@@ -62,6 +62,11 @@ async def confirm_checkpoint(
             "workflow_state": session.workflow_state,
         }
 
+    session.checkpoint_confirmed = True
+    session.project_data = confirm_all_populated_fields(session.project_data)
+    from sqlalchemy.orm.attributes import flag_modified
+    flag_modified(session, "project_data")
+    await svc._generate_and_attach_checkpoint(session)
     session.checkpoint_confirmed = True
     session.workflow_state = WorkflowState.GENERATING.value
     await db.commit()

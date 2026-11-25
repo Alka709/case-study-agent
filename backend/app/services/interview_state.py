@@ -41,11 +41,11 @@ INTERVIEW_TOPICS = [
     "solution_description",
     "key_functionalities",
     "tech_stack",
+    "seo_keywords",
     "results_quantitative",
     "results_qualitative",
     "client_feedback",           # Optional
     "supporting_materials",      # Optional
-    "seo_keywords",              # Optional
 ]
 
 OPTIONAL_TOPICS = {
@@ -53,7 +53,6 @@ OPTIONAL_TOPICS = {
     "alternatives_considered",
     "client_feedback",
     "supporting_materials",
-    "seo_keywords",
 }
 
 

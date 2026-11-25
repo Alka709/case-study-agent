@@ -22,6 +22,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.models.session import CaseStudySession
 from app.services.checkpoint import (
     apply_corrections,
+    confirm_all_populated_fields,
     format_checkpoint_for_display,
     generate_checkpoint,
 )
@@ -205,6 +206,10 @@ class SessionService:
                 return {"reply": reply}
 
             session.checkpoint_confirmed = True
+            session.project_data = confirm_all_populated_fields(session.project_data)
+            flag_modified(session, "project_data")
+            await self._generate_and_attach_checkpoint(session)
+            session.checkpoint_confirmed = True
             session.workflow_state = WorkflowState.GENERATING.value
             await self.db.commit()
 
@@ -347,6 +352,8 @@ class SessionService:
             raise ValueError("Checkpoint must be confirmed before generating.")
 
         session.workflow_state = WorkflowState.GENERATING.value
+        session.project_data = confirm_all_populated_fields(session.project_data)
+        flag_modified(session, "project_data")
         await self.db.commit()
 
         draft = await generate_case_study(
