@@ -74,6 +74,27 @@ export const api = {
       checkpoint_confirmed: boolean
     }>('GET', `/sessions/${sessionId}/checkpoint/`),
 
+  // Custom Template
+  uploadTemplate: async (sessionId: string, file: File) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    const res = await fetch(`${BASE_URL}/sessions/${sessionId}/template/upload`, {
+      method: 'POST',
+      body: formData,
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }))
+      throw new Error(err.detail || 'Failed to upload template')
+    }
+    return res.json() as Promise<{ message: string; custom_template: string }>
+  },
+
+  setTemplate: (sessionId: string, template: string | null) =>
+    request<{ message: string; custom_template: string | null }>('POST', `/sessions/${sessionId}/template`, { template }),
+
+  clearTemplate: (sessionId: string) =>
+    request<{ message: string; custom_template: null }>('DELETE', `/sessions/${sessionId}/template`),
+
   confirmCheckpoint: (sessionId: string) =>
     request<{ message: string; workflow_state: string }>('POST', `/sessions/${sessionId}/checkpoint/confirm`),
 

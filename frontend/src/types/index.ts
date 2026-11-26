@@ -92,6 +92,7 @@ export interface SessionDetail {
   checkpoint: CheckpointData | null
   checkpoint_confirmed: boolean
   draft: DraftData | null
+  custom_template?: string | null
   traditional_seo_assessment?: TraditionalSEOAssessment | null
   seo_assessment?: Record<string, unknown> | null
   draft_history?: Array<{

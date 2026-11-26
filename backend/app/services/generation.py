@@ -30,6 +30,7 @@ async def generate_case_study(
     project_data: dict,
     seo_config: dict,
     conversation_history: list[dict],
+    custom_template: Optional[str] = None,
 ) -> dict:
     """Generate a complete, publication-ready case study.
 
@@ -47,7 +48,7 @@ async def generate_case_study(
     seo_metadata = generate_seo_metadata(project_data, seo_config)
 
     # Build generation prompt
-    system_suffix = _build_generation_prompt(project_data, seo_metadata)
+    system_suffix = _build_generation_prompt(project_data, seo_metadata, custom_template=custom_template)
 
     # Include recent conversation history for context
     messages = [
@@ -110,7 +111,7 @@ You are revising an existing Jaarvis Technologies case study draft.
 Apply ONLY the specific revision instructions provided.
 Do not change sections not mentioned in the revision request.
 Maintain all Jaarvis brand voice rules and Australian English.
-Do not fabricate new information.
+STRICT EVIDENCE GROUNDING: Do not fabricate new information, implementation steps, architecture components, or numerical metrics.
 
 Current SEO target keyword: {seo_metadata.get('primary_keyword', 'not set')}
 
@@ -193,7 +194,11 @@ def _clean_confirmed_markers(content: str, project_data: dict) -> str:
 
     return content
 
-def _build_generation_prompt(project_data: dict, seo_metadata: dict) -> str:
+def _build_generation_prompt(
+    project_data: dict,
+    seo_metadata: dict,
+    custom_template: Optional[str] = None,
+) -> str:
     """Build the detailed generation system suffix."""
     # Collect available project fields
     fields = {
@@ -234,9 +239,30 @@ def _build_generation_prompt(project_data: dict, seo_metadata: dict) -> str:
         else "OMIT the client testimonial section. Use: 'Client quote pending review [CONFIRM with client].'"
     )
 
+    has_quantitative_results = (
+        project_data.get("results_quantitative") is not None
+        and project_data.get("results_quantitative") not in {"__declined__", "none", "n/a"}
+    )
+
+    results_instruction = (
+        "INCLUDE verified numerical results from Project Data. State numbers and percentages accurately."
+        if has_quantitative_results
+        else "OMIT numerical metrics or percentages. Present ONLY the verified qualitative outcomes. NEVER invent numbers, percentages, or turnaround time deltas (e.g. do NOT fabricate 'from hours to minutes' or arbitrary percentage gains)."
+    )
+
+    template_instruction = (
+        f"""Follow this custom case study blueprint provided by the user:
+```
+{custom_template.strip()}
+```
+Map the collected project data accurately into the sections and structure requested by the custom blueprint above."""
+        if custom_template and custom_template.strip()
+        else "Follow the Jaarvis case study template exactly."
+    )
+
     return f"""
 You are generating a complete, publication-ready case study for Jaarvis Technologies.
-Follow the Jaarvis case study template exactly.
+{template_instruction}
 
 ## Project Data
 {facts}
@@ -251,8 +277,16 @@ Follow the Jaarvis case study template exactly.
 ## Section Instructions
 {discovery_instruction}
 {testimonial_instruction}
+{results_instruction}
 
-## Writing Rules
+## Strict Evidence Grounding & Writing Rules
+- STRICT EVIDENCE GROUNDING: Only present explicitly provided or verified information from Project Data as facts.
+- DO NOT INVENT implementation steps, architecture components, integrations, training methodologies, or client workflows.
+  - Do NOT invent specific unstated steps (e.g. 'top 20 queries analysis', 'shadow mode deployment', 'model training on historical data', 'centralised management dashboard', or specific unmentioned databases).
+  - Only mention the specific technologies and tools explicitly listed in Tech Stack and Solution Description.
+  - If detailed technical steps or sub-features were not provided, keep the Solution description concise and factual. Do NOT pad length by inventing deliverables.
+- NEVER convert qualitative outcomes into quantitative claims. If the user stated 'faster response times' or 'reduced manual effort', keep it qualitative. Do NOT convert it to 'reduced response times from hours to minutes' or invent percentage drops.
+- Where information is missing or unstated, omit the claim or use appropriate placeholders.
 - Use Australian English throughout.
 - Brand voice: formal, composed, direct, plain-spoken. No buzzwords.
 - Avoid: cutting-edge, seamless, revolutionary, game-changing, robust, one-stop shop.
@@ -263,15 +297,15 @@ Follow the Jaarvis case study template exactly.
   - The H1 heading
   - The first 100 words
   - At least one H2 subheading
-- 800–1,500 words total.
+- Word count: 600–1,200 words. Quality and absolute factual fidelity take strict precedence over length. Do not invent facts to inflate word count.
 - Use Markdown formatting with # H1, ## H2, ### H3.
 - Include a Next Steps CTA at the end.
-- Do NOT fabricate testimonials, metrics, ROI figures, timelines or client names.
+- Do NOT fabricate testimonials, metrics, ROI figures, timelines, architecture details, or client names.
 
 ## Output Format
 Generate the full case study in Markdown, starting with the H1 heading.
 Do not include the SEO metadata block in the main content — that is separate.
-After the case study, add a section ## At-a-Glance with a Markdown table using the sidebar dimensions.
+{"After the case study, add a section ## At-a-Glance with a Markdown table using the sidebar dimensions." if not custom_template else ""}
 """
 
 

@@ -304,8 +304,12 @@ export default function SessionChat() {
               checkpoint={checkpoint}
               formatted={checkpointFormatted}
               workflowState={workflowState}
+              customTemplate={session?.custom_template ?? null}
               onConfirm={handleConfirmCheckpoint}
               sessionId={sessionId!}
+              onTemplateChange={(tpl) => {
+                setSession((prev) => prev ? { ...prev, custom_template: tpl } : prev)
+              }}
               onCorrect={(correction) => {
                 // Send correction as a chat message
                 setInput(correction)
@@ -520,17 +524,48 @@ function InterviewProgress({ workflowState }: { workflowState: string }) {
 }
 
 function CheckpointPanel({
-  checkpoint, formatted, workflowState, onConfirm, onCorrect,
+  checkpoint, formatted, workflowState, customTemplate, onConfirm, sessionId, onTemplateChange, onCorrect,
 }: {
   checkpoint: CheckpointData
   formatted: string
   workflowState: string
+  customTemplate: string | null
   onConfirm: () => void
   sessionId: string
+  onTemplateChange: (tpl: string | null) => void
   onCorrect: (correction: string) => void
 }) {
   const [correctionText, setCorrectionText] = useState('')
+  const [uploadingTemplate, setUploadingTemplate] = useState(false)
+  const [templateError, setTemplateError] = useState<string | null>(null)
+  const templateInputRef = useRef<HTMLInputElement>(null)
   const canConfirm = checkpoint.ready_to_generate && workflowState === 'awaiting_confirmation'
+
+  const handleTemplateUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file || !sessionId) return
+    setUploadingTemplate(true)
+    setTemplateError(null)
+    try {
+      const res = await api.uploadTemplate(sessionId, file)
+      onTemplateChange(res.custom_template)
+    } catch (err: unknown) {
+      setTemplateError((err as Error).message)
+    } finally {
+      setUploadingTemplate(false)
+      if (templateInputRef.current) templateInputRef.current.value = ''
+    }
+  }
+
+  const handleClearTemplate = async () => {
+    if (!sessionId) return
+    try {
+      await api.clearTemplate(sessionId)
+      onTemplateChange(null)
+    } catch (err: unknown) {
+      setTemplateError((err as Error).message)
+    }
+  }
 
   return (
     <div style={styles.panelContainer}>
@@ -538,6 +573,99 @@ function CheckpointPanel({
       <p style={styles.panelSubtitle}>
         Review the information collected. Confirm it is correct or tell me what needs updating.
       </p>
+
+      {/* Template Selection Box */}
+      <div style={{
+        margin: '0.75rem 0 1rem 0',
+        padding: '0.85rem 1rem',
+        borderRadius: 'var(--radius)',
+        background: 'var(--color-surface)',
+        border: '1px solid var(--color-border)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '0.5rem',
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>Case Study Template: </span>
+            <span style={{
+              fontSize: '0.8rem',
+              fontWeight: 600,
+              color: customTemplate ? 'var(--color-brand)' : 'var(--color-success)',
+              background: customTemplate ? 'rgba(0,98,204,0.1)' : 'rgba(25,135,84,0.1)',
+              padding: '0.2rem 0.5rem',
+              borderRadius: 4,
+              marginLeft: 6,
+            }}>
+              {customTemplate ? 'Custom Blueprint (Active)' : 'Default (Jaarvis Standard)'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+            <label style={{
+              fontSize: '0.8rem',
+              padding: '0.35rem 0.75rem',
+              background: 'var(--color-brand)',
+              color: '#fff',
+              borderRadius: 'var(--radius)',
+              cursor: uploadingTemplate ? 'not-allowed' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+            }}>
+              {uploadingTemplate ? 'Uploading…' : '📎 Upload Custom Template'}
+              <input
+                ref={templateInputRef}
+                type="file"
+                accept=".md,.markdown,.txt,.docx,.pdf"
+                onChange={handleTemplateUpload}
+                disabled={uploadingTemplate}
+                style={{ display: 'none' }}
+              />
+            </label>
+            {customTemplate && (
+              <button
+                onClick={handleClearTemplate}
+                style={{
+                  fontSize: '0.8rem',
+                  padding: '0.35rem 0.65rem',
+                  background: 'transparent',
+                  color: 'var(--color-danger)',
+                  border: '1px solid var(--color-danger)',
+                  borderRadius: 'var(--radius)',
+                  cursor: 'pointer',
+                }}
+              >
+                Reset to Default
+              </button>
+            )}
+          </div>
+        </div>
+
+        {templateError && (
+          <div style={{ color: 'var(--color-danger)', fontSize: '0.8rem' }}>{templateError}</div>
+        )}
+
+        {customTemplate && (
+          <details style={{ marginTop: '0.25rem' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '0.775rem', color: 'var(--color-text-muted)' }}>
+              Preview custom template blueprint ({customTemplate.length} characters)
+            </summary>
+            <pre style={{
+              fontSize: '0.75rem',
+              background: 'var(--color-bg)',
+              padding: '0.5rem',
+              borderRadius: 4,
+              marginTop: 4,
+              maxHeight: 120,
+              overflowY: 'auto',
+              whiteSpace: 'pre-wrap',
+            }}>
+              {customTemplate}
+            </pre>
+          </details>
+        )}
+      </div>
 
       <div style={styles.checkpointContent} className="markdown-content">
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{formatted}</ReactMarkdown>

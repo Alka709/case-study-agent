@@ -146,7 +146,7 @@ class SessionService:
             user_message=user_message,
             project_data=session.project_data,
             interview_progress=session.interview_progress,
-            conversation_history=session.conversation_history[:-2],  # Exclude just-added messages
+            conversation_history=session.conversation_history[:-1],  # Exclude the just-added user message
             last_question=session.last_question,
             last_topic=session.last_topic,
             workflow_state=session.workflow_state,
@@ -360,6 +360,7 @@ class SessionService:
             project_data=session.project_data,
             seo_config=session.seo_config or {},
             conversation_history=session.conversation_history,
+            custom_template=session.custom_template,
         )
         session.draft = draft
         session.workflow_state = WorkflowState.DRAFT_READY.value

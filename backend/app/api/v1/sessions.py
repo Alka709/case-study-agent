@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from pathlib import Path
 
 from app.core.database import get_db
 from app.services.session_service import SessionService
@@ -57,6 +58,7 @@ async def get_session(session_id: str, db: AsyncSession = Depends(get_db)) -> di
         "checkpoint": session.checkpoint,
         "checkpoint_confirmed": session.checkpoint_confirmed,
         "draft": session.draft,
+        "custom_template": session.custom_template,
         "seo_assessment": session.seo_assessment,
         "traditional_seo_assessment": session.traditional_seo_assessment,
         "draft_history": session.draft_history or [],
@@ -90,3 +92,74 @@ async def delete_session(
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found.")
     return {"deleted": True}
+
+
+class SetTemplateRequest(BaseModel):
+    template: str | None = None
+
+
+@router.post("/{session_id}/template/upload")
+async def upload_template(
+    session_id: str,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    svc = SessionService(db)
+    session = await svc.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    ext = Path(file.filename or "").suffix.lower()
+    allowed = {".txt", ".md", ".markdown", ".docx", ".pdf"}
+    if ext not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Template file type '{ext}' not supported. Allowed: {', '.join(allowed)}",
+        )
+
+    content = await file.read()
+    from app.services.document_processor import extract_text
+    extracted = extract_text(file.filename or "template.txt", content)
+    if not extracted.strip():
+        raise HTTPException(status_code=400, detail="Could not extract any text from uploaded template.")
+
+    session.custom_template = extracted.strip()
+    await db.commit()
+    return {
+        "message": "Custom template uploaded successfully.",
+        "custom_template": session.custom_template,
+    }
+
+
+@router.post("/{session_id}/template")
+async def set_template(
+    session_id: str,
+    request: SetTemplateRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    svc = SessionService(db)
+    session = await svc.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    session.custom_template = request.template.strip() if request.template else None
+    await db.commit()
+    return {
+        "message": "Custom template updated." if session.custom_template else "Reverted to default template.",
+        "custom_template": session.custom_template,
+    }
+
+
+@router.delete("/{session_id}/template")
+async def clear_template(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    svc = SessionService(db)
+    session = await svc.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    session.custom_template = None
+    await db.commit()
+    return {"message": "Reverted to default template.", "custom_template": None}

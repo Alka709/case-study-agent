@@ -48,6 +48,8 @@ def _run_migrations(sync_conn) -> None:
                 sync_conn.execute(text("ALTER TABLE case_study_sessions ADD COLUMN seo_assessment JSON"))
             if "traditional_seo_assessment" not in existing_cols:
                 sync_conn.execute(text("ALTER TABLE case_study_sessions ADD COLUMN traditional_seo_assessment JSON"))
+            if "custom_template" not in existing_cols:
+                sync_conn.execute(text("ALTER TABLE case_study_sessions ADD COLUMN custom_template TEXT"))
             if "draft_history" not in existing_cols:
                 sync_conn.execute(text("ALTER TABLE case_study_sessions ADD COLUMN draft_history JSON"))
     except Exception:

@@ -155,6 +155,16 @@ def _check_fabrication_risk(draft: dict, result: ValidationResult) -> None:
                 "or is tagged [CONFIRM with client]."
             )
 
+    # Check for ungrounded speculative deployment and time-delta claims
+    speculative_phrases = [
+        (r"\bshadow mode\b", "Deployment mode 'shadow mode' detected — verify this was explicitly implemented."),
+        (r"\bfrom hours to minutes\b", "Specific time reduction 'from hours to minutes' detected — verify this metric was provided."),
+        (r"\btop 20 queries\b", "Granular claim 'top 20 queries' detected — verify this analysis was conducted."),
+    ]
+    for pattern, warning_msg in speculative_phrases:
+        if re.search(pattern, content, re.IGNORECASE):
+            result.add_warning(warning_msg)
+
 
 def _check_seo_metadata(seo: dict, result: ValidationResult) -> None:
     title_len = len(seo.get("title_tag", ""))
