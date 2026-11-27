@@ -16,6 +16,7 @@ dumped into multiple fields.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Optional
 
 from app.services.extraction import extract_corrections
@@ -115,10 +116,24 @@ def generate_checkpoint(
             }
 
     # SEO section
+    primary_kw = seo_config.get("primary_keyword")
+    kw_source = seo_config.get("keyword_source", "not set")
+    secondary_kws = list(seo_config.get("secondary_keywords", []))
+
+    if not primary_kw and project_data.get("seo_keywords"):
+        raw_keywords = project_data["seo_keywords"]
+        if raw_keywords and raw_keywords not in {"__declined__", "none", "n/a"}:
+            parts = [p.strip().strip("\"'").strip() for p in re.split(r"[,;]", raw_keywords) if p.strip()]
+            if parts:
+                primary_kw = parts[0]
+                kw_source = "interview"
+                if len(parts) > 1 and not secondary_kws:
+                    secondary_kws = parts[1:4]
+
     seo_section = {
-        "primary_keyword": seo_config.get("primary_keyword"),
-        "secondary_keywords": seo_config.get("secondary_keywords", []),
-        "source": seo_config.get("keyword_source", "not set"),
+        "primary_keyword": primary_kw,
+        "secondary_keywords": secondary_kws,
+        "source": kw_source,
     }
 
     # Permissions

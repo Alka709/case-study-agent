@@ -126,7 +126,15 @@ def generate_seo_metadata(
     Returns title tag, meta description, URL slug, heading structure,
     internal links, and schema markup.
     """
-    primary_kw = seo_config.get("primary_keyword", "")
+    primary_kw = (seo_config.get("primary_keyword") or "").strip()
+    if not primary_kw and project_data.get("seo_keywords"):
+        raw_keywords = project_data["seo_keywords"]
+        if raw_keywords and raw_keywords not in {"__declined__", "none", "n/a"}:
+            # Pick the user's first/leading keyword (split on comma or semicolon)
+            split_kws = re.split(r"[,;]", raw_keywords)
+            first_kw = split_kws[0].strip().strip("\"'").strip()
+            if first_kw:
+                primary_kw = first_kw
     client = project_data.get("client_name") or "Client"
     industry = project_data.get("client_industry", "")
     solution = project_data.get("solution_description", "")[:60] if project_data.get("solution_description") else ""
