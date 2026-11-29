@@ -17,6 +17,69 @@ const markdownComponents: Components = {
       </a>
     )
   },
+  table: ({ node: _node, children, ...props }) => (
+    <div style={{ overflowX: 'auto', margin: '1rem 0' }}>
+      <table style={{ borderCollapse: 'collapse', width: '100%' }} {...props}>
+        {children}
+      </table>
+    </div>
+  ),
+}
+
+export function cleanMarkdownContent(raw: string): string {
+  if (!raw) return ''
+  let content = raw.trim()
+  // Normalize escaped newlines if present without actual newlines
+  if (content.includes('\\n') && !content.includes('\n')) {
+    content = content.replace(/\\n/g, '\n')
+  }
+  // Strip outer code fences (e.g. ```markdown ... ```, ```md ... ```, ``` ... ```)
+  if (/^```(?:markdown|md)?\s*\n?/i.test(content)) {
+    content = content.replace(/^```(?:markdown|md)?\s*\n?/i, '')
+    if (content.endsWith('```')) {
+      content = content.slice(0, -3).trimEnd()
+    }
+  }
+  return content.trim()
+}
+
+export function formatSeoMetadata(meta?: import('../types').SEOMetadata | null): string {
+  if (!meta) return ''
+  return [
+    `SEO Title: ${meta.title_tag || 'Not specified'}`,
+    `Meta Description: ${meta.meta_description || 'Not specified'}`,
+    `URL Slug: ${meta.url_slug || 'Not specified'}`,
+    `Primary Keyword: ${meta.primary_keyword || 'Not specified'}`,
+  ].join('\n')
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (!text) return false
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch (err) {
+    console.warn('navigator.clipboard failed, attempting fallback', err)
+  }
+
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.left = '-9999px'
+    textarea.style.top = '-9999px'
+    textarea.setAttribute('readonly', '')
+    document.body.appendChild(textarea)
+    textarea.select()
+    const success = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return success
+  } catch (err) {
+    console.error('Copy fallback failed', err)
+    return false
+  }
 }
 import { api } from '../api/client'
 import type { SessionDetail, Message, DraftData, CheckpointData, TraditionalSEOAssessment } from '../types'
@@ -327,6 +390,7 @@ export default function SessionChat() {
               workflowState={workflowState}
               onRevisionChange={setRevisionText}
               onRevise={handleRevise}
+              onDraftUpdate={(updatedDraft) => setDraft(updatedDraft)}
               sessionId={sessionId!}
             />
           )}
@@ -701,7 +765,7 @@ function CheckpointPanel({
 }
 
 function DraftPanel({
-  draft, revisionText, revising, workflowState, onRevisionChange, onRevise,
+  draft, revisionText, revising, workflowState, onRevisionChange, onRevise, onDraftUpdate, sessionId,
 }: {
   draft: DraftData
   revisionText: string
@@ -709,12 +773,63 @@ function DraftPanel({
   workflowState: string
   onRevisionChange: (v: string) => void
   onRevise: () => void
+  onDraftUpdate?: (draft: DraftData) => void
   sessionId: string
 }) {
   const [showValidation, setShowValidation] = useState(false)
+  const [copiedMarkdown, setCopiedMarkdown] = useState(false)
+  const [copiedSeo, setCopiedSeo] = useState(false)
+  const [isEditing, setIsEditing] = useState(false)
+  const [editedContent, setEditedContent] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
+
   const warnings = draft.validation?.warnings ?? []
   const errors = draft.validation?.errors ?? []
   const unconfirmed = draft.validation?.unconfirmed_claims ?? []
+
+  const cleanContent = cleanMarkdownContent(draft.content)
+
+  const handleCopyMarkdown = async () => {
+    const textToCopy = isEditing ? cleanMarkdownContent(editedContent) : cleanContent
+    const ok = await copyToClipboard(textToCopy)
+    if (ok) {
+      setCopiedMarkdown(true)
+      setTimeout(() => setCopiedMarkdown(false), 2200)
+    }
+  }
+
+  const handleCopySeo = async () => {
+    const seoText = formatSeoMetadata(draft.seo_metadata)
+    const ok = await copyToClipboard(seoText)
+    if (ok) {
+      setCopiedSeo(true)
+      setTimeout(() => setCopiedSeo(false), 2200)
+    }
+  }
+
+  const handleStartEdit = () => {
+    setEditedContent(cleanContent)
+    setIsEditing(true)
+  }
+
+  const handleCancelEdit = () => {
+    setIsEditing(false)
+    setEditedContent('')
+  }
+
+  const handleSaveEdit = async () => {
+    if (!sessionId) return
+    setSavingEdit(true)
+    try {
+      const res = await api.updateDraft(sessionId, editedContent)
+      onDraftUpdate?.(res.draft)
+      setIsEditing(false)
+    } catch (err: unknown) {
+      alert((err as Error).message || 'Failed to save edits')
+    } finally {
+      setSavingEdit(false)
+    }
+  }
 
   return (
     <div style={styles.panelContainer}>
@@ -724,6 +839,55 @@ function DraftPanel({
           <span style={styles.wordCount}>{draft.word_count} words</span>
         </div>
         <div style={styles.draftActions}>
+          <button
+            style={{
+              ...styles.actionBtn,
+              ...(copiedMarkdown ? styles.copiedBtn : {}),
+            }}
+            onClick={handleCopyMarkdown}
+            title="Copy complete case study as clean Markdown to clipboard"
+          >
+            {copiedMarkdown ? '✓ Copied Markdown!' : '📋 Copy Markdown'}
+          </button>
+          <button
+            style={{
+              ...styles.actionBtn,
+              ...(copiedSeo ? styles.copiedBtn : {}),
+            }}
+            onClick={handleCopySeo}
+            disabled={!draft.seo_metadata}
+            title={draft.seo_metadata ? 'Copy SEO metadata (Title, Meta, Slug, Keyword) to clipboard' : 'No SEO metadata available'}
+          >
+            {copiedSeo ? '✓ Copied SEO Metadata!' : '🏷️ Copy SEO Metadata'}
+          </button>
+          {workflowState !== 'finalised' && (
+            isEditing ? (
+              <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                <button
+                  style={{ ...styles.primaryBtn, padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
+                  onClick={handleSaveEdit}
+                  disabled={savingEdit}
+                >
+                  {savingEdit ? 'Saving…' : '💾 Save Changes'}
+                </button>
+                <button
+                  style={{ ...styles.secondaryBtn, color: 'var(--color-danger)' }}
+                  onClick={handleCancelEdit}
+                  disabled={savingEdit}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                style={styles.secondaryBtn}
+                onClick={handleStartEdit}
+                title="Directly edit draft content"
+              >
+                ✏️ Edit Content
+              </button>
+            )
+          )}
           <button
             style={styles.secondaryBtn}
             onClick={() => setShowValidation(!showValidation)}
@@ -748,17 +912,63 @@ function DraftPanel({
         </div>
       )}
 
-      <div style={styles.draftContent} className="markdown-content">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{draft.content}</ReactMarkdown>
-      </div>
+      {isEditing ? (
+        <div style={styles.editorBox}>
+          <div style={styles.editorToolbar}>
+            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-brand)' }}>
+              Editing Case Study Content
+            </span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+              Clean Markdown (# H1, ## H2, **bold**, lists, tables)
+            </span>
+          </div>
+          <textarea
+            value={editedContent}
+            onChange={(e) => setEditedContent(e.target.value)}
+            style={styles.editorTextarea}
+            rows={22}
+            aria-label="Edit case study content"
+          />
+        </div>
+      ) : (
+        <div style={styles.draftContent} className="markdown-content">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{cleanContent}</ReactMarkdown>
+        </div>
+      )}
 
       {/* SEO metadata */}
       {draft.seo_metadata && (
         <div style={styles.seoSummary}>
-          <div style={styles.seoLabel}>SEO Metadata</div>
-          <div style={styles.seoRow}><strong>Title:</strong> {draft.seo_metadata.title_tag} <MetaLen len={draft.seo_metadata.char_count.title} min={50} max={65} /></div>
-          <div style={styles.seoRow}><strong>Meta:</strong> {draft.seo_metadata.meta_description} <MetaLen len={draft.seo_metadata.char_count.meta} min={130} max={155} /></div>
-          <div style={styles.seoRow}><strong>Slug:</strong> <code>{draft.seo_metadata.url_slug}</code></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+            <div style={styles.seoLabel}>SEO Metadata</div>
+            <button
+              style={{
+                ...styles.miniCopyBtn,
+                ...(copiedSeo ? styles.copiedBtn : {}),
+              }}
+              onClick={handleCopySeo}
+              title="Copy SEO metadata to clipboard"
+            >
+              {copiedSeo ? '✓ Copied' : '📋 Copy SEO Metadata'}
+            </button>
+          </div>
+          <div style={styles.seoRow}>
+            <strong>Primary Keyword:</strong>{' '}
+            <span style={{ color: 'var(--color-brand)', fontWeight: 600 }}>
+              {draft.seo_metadata.primary_keyword || 'Not specified'}
+            </span>
+          </div>
+          <div style={styles.seoRow}>
+            <strong>Title:</strong> {draft.seo_metadata.title_tag}{' '}
+            <MetaLen len={draft.seo_metadata.char_count?.title ?? draft.seo_metadata.title_tag?.length ?? 0} min={50} max={65} />
+          </div>
+          <div style={styles.seoRow}>
+            <strong>Meta:</strong> {draft.seo_metadata.meta_description}{' '}
+            <MetaLen len={draft.seo_metadata.char_count?.meta ?? draft.seo_metadata.meta_description?.length ?? 0} min={130} max={155} />
+          </div>
+          <div style={styles.seoRow}>
+            <strong>Slug:</strong> <code>{draft.seo_metadata.url_slug}</code>
+          </div>
         </div>
       )}
 
@@ -782,7 +992,7 @@ function DraftPanel({
       )}
 
       {/* Revision input */}
-      {workflowState !== 'finalised' && (
+      {workflowState !== 'finalised' && !isEditing && (
         <div style={styles.revisionArea}>
           <label style={styles.revisionLabel} htmlFor="revision-input">Request revisions</label>
           <div style={styles.revisionRow}>
@@ -909,10 +1119,81 @@ const styles: Record<string, React.CSSProperties> = {
   correctionRow: { display: 'flex', gap: '0.5rem', alignItems: 'flex-end' },
 
   // Draft
-  draftHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem' },
-  draftActions: { display: 'flex', gap: '0.5rem' },
+  draftHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '0.5rem' },
+  draftActions: { display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' },
   wordCount: { fontSize: '0.75rem', color: 'var(--color-text-muted)' },
-  draftContent: { background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: '1.5rem', marginBottom: '1rem', fontSize: '0.875rem' },
+  actionBtn: {
+    background: '#f1f3f8',
+    color: 'var(--color-brand)',
+    border: '1px solid var(--color-border)',
+    padding: '0.45rem 0.85rem',
+    borderRadius: 'var(--radius)',
+    fontSize: '0.8rem',
+    fontWeight: 600,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.35rem',
+    cursor: 'pointer',
+    transition: 'all 0.15s ease',
+    flexShrink: 0,
+  },
+  copiedBtn: {
+    background: '#d1e7dd',
+    borderColor: '#badbcc',
+    color: '#0f5132',
+  },
+  miniCopyBtn: {
+    background: 'transparent',
+    border: '1px solid var(--color-border)',
+    borderRadius: 4,
+    padding: '0.2rem 0.5rem',
+    fontSize: '0.725rem',
+    fontWeight: 500,
+    color: 'var(--color-text-muted)',
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.3rem',
+    transition: 'all 0.15s ease',
+  },
+  draftContent: {
+    background: 'var(--color-surface)',
+    border: '1px solid var(--color-border)',
+    borderRadius: 'var(--radius)',
+    padding: '2rem',
+    marginBottom: '1rem',
+    fontSize: '0.925rem',
+    lineHeight: 1.7,
+    boxShadow: 'var(--shadow)',
+  },
+  editorBox: {
+    background: 'var(--color-surface)',
+    border: '1px solid var(--color-border)',
+    borderRadius: 'var(--radius)',
+    padding: '1rem',
+    marginBottom: '1rem',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.5rem',
+  },
+  editorToolbar: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingBottom: '0.5rem',
+    borderBottom: '1px solid var(--color-border)',
+  },
+  editorTextarea: {
+    width: '100%',
+    fontFamily: 'SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontSize: '0.875rem',
+    lineHeight: 1.6,
+    padding: '0.85rem',
+    border: '1px solid var(--color-border)',
+    borderRadius: 'var(--radius)',
+    resize: 'vertical',
+    outline: 'none',
+  },
   validationPanel: { background: '#fff3cd', border: '1px solid #ffc107', borderRadius: 'var(--radius)', padding: '0.75rem 1rem', marginBottom: '0.75rem' },
   seoSummary: { background: '#f8f9fa', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: '0.75rem 1rem', marginBottom: '0.75rem', fontSize: '0.8rem' },
   seoLabel: { fontWeight: 700, fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-muted)', marginBottom: '0.5rem' },
