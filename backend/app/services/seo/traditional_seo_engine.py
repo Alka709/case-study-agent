@@ -360,22 +360,24 @@ def evaluate_keyword_optimisation(
         )
 
     lower_content = content.lower()
-    words = lower_content.split()
+    clean_text = re.sub(r"[^\w\s]", " ", lower_content)
+    words = clean_text.split()
     word_count = len(words)
-    kw_words = kw_clean.split()
+    kw_words = [w for w in re.sub(r"[^\w\s]", " ", kw_clean).split() if w]
     kw_len = len(kw_words)
 
     # Count occurrences
     kw_count = 0
-    for i in range(len(words) - kw_len + 1):
-        if words[i : i + kw_len] == kw_words:
-            kw_count += 1
+    if kw_len > 0:
+        for i in range(len(words) - kw_len + 1):
+            if words[i : i + kw_len] == kw_words:
+                kw_count += 1
 
     density = (kw_count * kw_len / max(1, word_count)) * 100
     examples.append(f"Primary Keyword: '{primary_kw}' | Count: {kw_count} times | Density: {density:.2f}% | Total words: {word_count}")
 
     # 1. Placement in Title (3 pts)
-    if (title or "").lower().find(kw_clean) != -1:
+    if _matches_kw(title or "", kw_clean):
         score += 3.0
         good.append(f"Primary keyword present in SEO title.")
     else:
@@ -384,7 +386,7 @@ def evaluate_keyword_optimisation(
 
     # 2. Placement in H1 (4 pts)
     h1_matches = re.findall(r"^#\s+(.+)$", content, re.MULTILINE)
-    h1_has_kw = any(kw_clean in h.lower() for h in h1_matches)
+    h1_has_kw = any(_matches_kw(h, kw_clean) for h in h1_matches)
     if h1_has_kw:
         score += 4.0
         good.append(f"Primary keyword integrated naturally in H1 heading.")
@@ -393,8 +395,8 @@ def evaluate_keyword_optimisation(
         deductions.append("Primary keyword missing in H1 (-4 pts).")
 
     # 3. Placement in Introduction (first 120 words) (4 pts)
-    intro_words = " ".join(words[:120])
-    if kw_clean in intro_words:
+    intro_words = " ".join(content.split()[:120])
+    if _matches_kw(intro_words, kw_clean):
         score += 4.0
         good.append("Primary keyword appears within the opening paragraph (first 100 words).")
     else:
@@ -403,7 +405,7 @@ def evaluate_keyword_optimisation(
 
     # 4. Placement in H2 Subheadings (3 pts)
     h2_matches = re.findall(r"^##\s+(.+)$", content, re.MULTILINE)
-    h2_has_kw = any(kw_clean in h.lower() for h in h2_matches)
+    h2_has_kw = any(_matches_kw(h, kw_clean) for h in h2_matches)
     if h2_has_kw:
         score += 3.0
         good.append("Primary keyword appears in at least one H2 subheading.")

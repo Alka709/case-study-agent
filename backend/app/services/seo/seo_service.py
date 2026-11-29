@@ -146,20 +146,39 @@ def generate_seo_metadata(
     # Priority: primary_keyword → project_name → client_name → generic fallback
     project_name = project_data.get("project_name") or ""
     if primary_kw:
-        title_base = f"{primary_kw.title()} | Jaarvis Case Study"
+        if client and client != "Client":
+            candidate = f"{primary_kw.title()} for {client} | Jaarvis Case Study"
+        else:
+            candidate = f"{primary_kw.title()} Case Study | Jaarvis Technologies"
+        if 50 <= len(candidate) <= 65:
+            title_base = candidate
+        elif len(candidate) < 50:
+            title_base = f"{primary_kw.title()}: Enterprise Delivery | Jaarvis Case Study"
+        else:
+            title_base = f"{primary_kw.title()} | Jaarvis Case Study"
     elif project_name:
-        title_base = f"{project_name.title()} | Jaarvis Case Study"
+        candidate = f"{project_name.title()} | Jaarvis Technologies Case Study"
+        title_base = candidate if 50 <= len(candidate) <= 65 else f"{project_name.title()} | Jaarvis Case Study"
     elif client and client != "Client":
-        title_base = f"{client} | Jaarvis Case Study"
+        candidate = f"{client} Software Transformation | Jaarvis Case Study"
+        title_base = candidate if 50 <= len(candidate) <= 65 else f"{client} | Jaarvis Case Study"
     else:
-        title_base = "Custom Software Delivery | Jaarvis Case Study"
+        title_base = "Custom Software Delivery & Transformation | Jaarvis Case Study"
     title_tag = title_base[:65]
 
-    # Meta description: 130–155 chars, outcome-driven
-    if result_highlight:
+    # Meta description: 130–155 chars, outcome-driven, keyword-rich
+    if primary_kw and primary_kw.lower() not in (result_highlight or "").lower():
+        if result_highlight:
+            meta_desc = f"How Jaarvis Technologies delivered {primary_kw.lower()} for {client}, delivering {result_highlight} with honest, vendor-neutral advice."
+        else:
+            meta_desc = f"How Jaarvis Technologies delivered {primary_kw.lower()} for {client} to solve {industry} operational bottlenecks with vendor-neutral advice."
+    elif result_highlight:
         meta_desc = f"How Jaarvis Technologies helped {client} {result_highlight}. Honest advice, vendor-neutral delivery."
     else:
         meta_desc = f"How Jaarvis Technologies helped {client} solve {industry} challenges through custom software delivery."
+
+    if len(meta_desc) < 130:
+        meta_desc = meta_desc.rstrip(".") + ". Read the verified Australian case study."
     meta_desc = meta_desc[:155]
 
     # URL slug

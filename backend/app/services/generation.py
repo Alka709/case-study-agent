@@ -65,6 +65,9 @@ async def generate_case_study(
         max_tokens=8000,
     )
 
+    # Strip any code-fence wrapper the LLM may have added (e.g. ```markdown ... ```)
+    content = _strip_code_fences(content)
+
     # Ensure [CONFIRM] markers are removed for user-confirmed fields
     content = _clean_confirmed_markers(content, project_data)
 
@@ -72,7 +75,7 @@ async def generate_case_study(
     sections = _parse_sections(content)
 
     # Generate image briefs
-    image_briefs = _generate_image_briefs(project_data)
+    image_briefs = _generate_image_briefs(project_data, primary_kw=seo_metadata.get("primary_keyword"))
 
     # Run validation
     draft = {"content": content, "sections": sections}
@@ -99,12 +102,20 @@ async def revise_case_study(
     revision_instructions: str,
     project_data: dict,
     seo_config: dict,
+    existing_metadata: Optional[dict] = None,
+    existing_briefs: Optional[list] = None,
+    selected_recommendations: Optional[list[str]] = None,
 ) -> dict:
     """Apply user revision instructions to an existing draft.
 
     Does not restart the interview — works on the existing content only.
     """
     seo_metadata = generate_seo_metadata(project_data, seo_config)
+    if existing_metadata:
+        # Preserve user custom overrides while adopting enhanced titles/meta if targeted
+        for k, v in existing_metadata.items():
+            if k not in seo_metadata:
+                seo_metadata[k] = v
 
     system_suffix = f"""
 You are revising an existing Jaarvis Technologies case study draft.
@@ -117,7 +128,8 @@ Current SEO target keyword: {seo_metadata.get('primary_keyword', 'not set')}
 
 Revision instructions from reviewer: {revision_instructions}
 
-Return the full revised case study in the same Markdown format.
+Return the full revised case study using Markdown headings and body text.
+Do NOT wrap your response in a code block or any ``` fencing — output the Markdown directly.
 """
 
     messages = [
@@ -132,6 +144,9 @@ Return the full revised case study in the same Markdown format.
         max_tokens=8000,
     )
 
+    # Strip any code-fence wrapper the LLM may have added (e.g. ```markdown ... ```)
+    content = _strip_code_fences(content)
+
     # Ensure [CONFIRM] markers are removed for user-confirmed fields
     content = _clean_confirmed_markers(content, project_data)
 
@@ -143,7 +158,7 @@ Return the full revised case study in the same Markdown format.
         "content": content,
         "sections": sections,
         "seo_metadata": seo_metadata,
-        "image_briefs": _generate_image_briefs(project_data),
+        "image_briefs": _generate_image_briefs(project_data, primary_kw=seo_metadata.get("primary_keyword")),
         "validation": {
             "valid": validation.valid,
             "warnings": validation.warnings,
@@ -193,6 +208,30 @@ def _clean_confirmed_markers(content: str, project_data: dict) -> str:
             content = re.sub(r"\s*\[CONFIRM[^\]]*\]", _keep_pending_quote, content)
 
     return content
+
+def _strip_code_fences(content: str) -> str:
+    """Strip any Markdown/code-block fences the LLM may wrap around its output.
+
+    Handles patterns such as:
+        ```markdown\\n...\\n```
+        ```md\\n...\\n```
+        ```\\n...\\n```
+    The LLM occasionally wraps its entire Markdown response in a fenced block,
+    which causes ReactMarkdown to render it as a <pre> element showing raw text
+    instead of formatted HTML.
+    """
+    content = content.strip()
+    for lang in ("markdown", "md", ""):
+        fence_open = f"```{lang}"
+        if content.startswith(fence_open):
+            # Remove the opening fence line
+            content = content[len(fence_open):].lstrip("\n")
+            # Remove the closing fence if present
+            if content.endswith("```"):
+                content = content[:-3].rstrip()
+            return content.strip()
+    return content
+
 
 def _build_generation_prompt(
     project_data: dict,
@@ -303,7 +342,8 @@ You are generating a complete, publication-ready case study for Jaarvis Technolo
 - Do NOT fabricate testimonials, metrics, ROI figures, timelines, architecture details, or client names.
 
 ## Output Format
-Generate the full case study in Markdown, starting with the H1 heading.
+Generate the full case study using Markdown headings and body text, starting with the H1 heading.
+Do NOT wrap your response in a code block or any ``` fencing — output the Markdown directly.
 Do not include the SEO metadata block in the main content — that is separate.
 {"After the case study, add a section ## At-a-Glance with a Markdown table using the sidebar dimensions." if not custom_template else ""}
 """
@@ -328,14 +368,16 @@ def _parse_sections(content: str) -> dict:
     return sections
 
 
-def _generate_image_briefs(project_data: dict) -> list[dict]:
+def _generate_image_briefs(project_data: dict, primary_kw: Optional[str] = None) -> list[dict]:
     """Generate image brief recommendations based on project context."""
     briefs = []
     client = project_data.get("client_name") or "the client"
     industry = project_data.get("client_industry") or "business"
-    solution = project_data.get("solution_description") or "the solution"
+    solution = project_data.get("solution_description") or "custom software solution"
+    kw_label = primary_kw or solution
 
     # Hero image brief
+    hero_alt = f"Team at {client} collaborating on {kw_label} engineered by Jaarvis Technologies."
     briefs.append({
         "type": "hero_image",
         "title": "Editorial Hero Image",
@@ -344,25 +386,25 @@ def _generate_image_briefs(project_data: dict) -> list[dict]:
             "Natural lighting, clean composition, 16:9 aspect ratio. "
             "No holographic overlays, glowing circuits, or artificial neon."
         ),
-        "alt_text": f"Team at {client} working with the {solution} system delivered by Jaarvis Technologies.",
+        "alt_text": hero_alt[:120],
         "placement": "Page header / Open Graph image",
         "note": "Illustrative / Concept — replace with actual client photography if available.",
     })
 
-    # Architecture diagram brief if tech stack is available
-    if project_data.get("tech_stack") or project_data.get("key_functionalities"):
-        tech = project_data.get("tech_stack", "the technology stack")
-        briefs.append({
-            "type": "architecture_diagram",
-            "title": f"{solution[:40]} — Architecture Overview",
-            "description": (
-                f"System flow diagram showing the components of the solution "
-                f"built for {client}. Include: {tech}."
-            ),
-            "format": "Mermaid flowchart or structured diagram",
-            "alt_text": f"Architecture diagram showing {solution} built for {client} by Jaarvis Technologies.",
-            "placement": "Within the Solution & Delivery section",
-            "note": "Illustrative / Concept",
-        })
+    # Always ensure a secondary architecture / workflow diagram brief is included
+    tech = project_data.get("tech_stack") or "AWS cloud infrastructure and modern APIs"
+    diag_alt = f"Architecture workflow diagram for {kw_label} deployed at {client}."
+    briefs.append({
+        "type": "architecture_diagram",
+        "title": f"{kw_label[:40]} — Architecture Overview",
+        "description": (
+            f"System flow diagram showing the components of the solution "
+            f"built for {client}. Include: {tech}."
+        ),
+        "format": "Mermaid flowchart or structured diagram",
+        "alt_text": diag_alt[:120],
+        "placement": "Within the Solution & Delivery section",
+        "note": "Illustrative / Concept",
+    })
 
     return briefs

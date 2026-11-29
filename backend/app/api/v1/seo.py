@@ -242,6 +242,35 @@ async def revise_draft_with_traditional_seo(
             f"\nUser instructions: {request.additional_instructions.strip()}"
         )
 
+    # Resolve target primary keyword for explicit prompt instructions
+    seo_config = session.seo_config or {}
+    primary_kw = (
+        seo_config.get("primary_keyword")
+        or (session.draft.get("seo_metadata", {}).get("primary_keyword") if session.draft else None)
+        or (session.project_data.get("seo_keywords") if session.project_data else None)
+    )
+
+    recs_str = " ".join(request.selected_recommendations).lower()
+    if "link" in recs_str:
+        instruction_lines.append(
+            "\nAllowed Jaarvis Internal Links (embed 2–3 of these exact markdown links naturally into the body text):"
+            "\n- [custom software development](/our-services/custom-software-development/)"
+            "\n- [AI solutions](/our-services/ai-solutions/)"
+            "\n- [ERP and CRM systems](/our-services/erp-crm/)"
+            "\n- [IT consulting services](/our-services/it-consulting/)"
+            "\n- [managed IT services](/our-services/it-managed-services/)"
+            "\n- [dedicated software engineering teams](/our-services/dedicated-teams/)"
+        )
+
+    if primary_kw:
+        instruction_lines.append(
+            f"\nKeyword & Heading Alignment:"
+            f"\n- Ensure the single top-level # H1 heading incorporates '{primary_kw}' naturally."
+            f"\n- Mention '{primary_kw}' within the opening 100 words (Executive Summary)."
+            f"\n- Include '{primary_kw}' or its direct terms in at least one ## H2 subheading."
+            f"\n- Naturally distribute '{primary_kw}' 2–4 times across the body without keyword stuffing."
+        )
+
     instruction_lines.append(
         "\nStrict Editorial Guardrails:"
         "\n- Australian English spelling (e.g. 'optimise', 'programme', 'organisation')."
@@ -259,12 +288,17 @@ async def revise_draft_with_traditional_seo(
         revision_instructions=combined_instructions,
         project_data=session.project_data,
         seo_config=session.seo_config or {},
+        existing_metadata=session.draft.get("seo_metadata"),
+        existing_briefs=session.draft.get("image_briefs"),
+        selected_recommendations=request.selected_recommendations,
     )
 
     # 4. Save updated draft and mark assessment for re-run
     session.draft = revised
+    session.traditional_seo_assessment = None
     session.workflow_state = WorkflowState.DRAFT_READY.value
     flag_modified(session, "draft")
+    flag_modified(session, "traditional_seo_assessment")
 
     await db.commit()
 

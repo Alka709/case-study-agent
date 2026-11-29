@@ -266,10 +266,40 @@ class SessionService:
             reply = format_checkpoint_for_display(session.checkpoint)
             return {"reply": reply}
 
-        if any(word in lower for word in {"revise", "change", "update", "edit", "fix", "modify"}):
-            # If the user has already provided specific instructions (not just "please update" or "revise it")
-            # apply them directly instead of dropping them and asking a redundant question!
-            if len(user_message.strip().split()) > 5:
+        # Check if user asks for revisions, improvements, or regeneration
+        has_revision_intent = any(
+            word in lower
+            for word in {
+                "revise", "change", "update", "edit", "fix", "modify",
+                "improve", "regenerate", "re-generate", "redraft", "re-draft",
+                "seo", "recommendation", "suggestion",
+            }
+        )
+
+        if has_revision_intent:
+            recs_to_apply = []
+            if session.traditional_seo_assessment and any(
+                term in lower for term in {"seo", "improvement", "suggest", "recommend"}
+            ):
+                raw_recs = session.traditional_seo_assessment.get("prioritised_recommendations", [])
+                for r in raw_recs:
+                    if isinstance(r, dict) and r.get("recommendation"):
+                        rec_text = r["recommendation"]
+                        if r.get("fix"):
+                            rec_text += f" (Fix: {r['fix']})"
+                        recs_to_apply.append(rec_text)
+
+            instructions = user_message
+            if recs_to_apply:
+                rec_bullets = "\n".join(f"- {r}" for r in recs_to_apply[:5])
+                instructions = (
+                    f"{user_message}\n\nPlease apply the following prioritized SEO recommendations from the assessment:\n"
+                    f"{rec_bullets}"
+                )
+                return await self._handle_revision(session, instructions)
+
+            # If user provided concrete instructions (> 4 words)
+            if len(user_message.strip().split()) > 4:
                 return await self._handle_revision(session, user_message)
 
             session.workflow_state = WorkflowState.REVISION.value
@@ -277,6 +307,7 @@ class SessionService:
                 "I'll revise the draft based on your feedback. "
                 "What specific changes would you like me to make?"
             )
+            return {"reply": reply, "workflow_state": session.workflow_state}
         elif any(word in lower for word in {"final", "approve", "publish", "done", "accept"}):
             session.workflow_state = WorkflowState.FINALISED.value
             reply = (
@@ -284,6 +315,7 @@ class SessionService:
                 "It is ready for your publishing workflow. "
                 "Human review and approval is required before publication."
             )
+            return {"reply": reply, "workflow_state": session.workflow_state}
         else:
             # If the user supplied substantial feedback without explicitly saying "revise",
             # treat it as a revision request!
@@ -295,31 +327,39 @@ class SessionService:
                 "You can ask me to revise specific sections, "
                 "or confirm it is finalised when you are ready."
             )
-
-        return {"reply": reply}
+            return {"reply": reply, "workflow_state": session.workflow_state}
 
     async def _handle_revision(
         self, session: CaseStudySession, user_message: str
     ) -> dict:
         if not session.draft:
             reply = "No draft found to revise. Let me regenerate the case study."
-            return {"reply": reply}
+            return {"reply": reply, "workflow_state": session.workflow_state}
 
         current_content = session.draft.get("content", "")
         revised = await revise_case_study(
             current_content=current_content,
             revision_instructions=user_message,
             project_data=session.project_data,
-            seo_config=session.seo_config,
+            seo_config=session.seo_config or {},
+            existing_metadata=session.draft.get("seo_metadata"),
+            existing_briefs=session.draft.get("image_briefs"),
         )
         session.draft = revised
+        session.traditional_seo_assessment = None
         session.workflow_state = WorkflowState.DRAFT_READY.value
+        flag_modified(session, "draft")
+        flag_modified(session, "traditional_seo_assessment")
 
         reply = (
             "I've applied your revisions. The updated draft is ready for review.\n\n"
             + _summarise_validation(revised.get("validation", {}))
         )
-        return {"reply": reply, "draft_updated": True}
+        return {
+            "reply": reply,
+            "draft_updated": True,
+            "workflow_state": session.workflow_state,
+        }
 
     # -----------------------------------------------------------------
     # Checkpoint
