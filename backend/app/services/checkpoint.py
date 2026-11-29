@@ -250,16 +250,13 @@ async def apply_corrections(
 
         # Sync SEO keywords if seo_config provided
         if field == "seo_keywords" and seo_config is not None:
-            if isinstance(value, list):
-                seo_config["secondary_keywords"] = value
-                if value and not seo_config.get("primary_keyword"):
-                    seo_config["primary_keyword"] = value[0]
-            elif isinstance(value, str):
-                parts = [p.strip() for p in value.split(",") if p.strip()]
-                if parts:
-                    seo_config["primary_keyword"] = parts[0]
-                    if len(parts) > 1:
-                        seo_config["secondary_keywords"] = parts[1:]
+            from app.services.seo.seo_service import _clean_keyword_list
+            cleaned = _clean_keyword_list(value)
+            if cleaned:
+                if not seo_config.get("primary_keyword"):
+                    seo_config["primary_keyword"] = cleaned[0]
+                if len(cleaned) > 1 and not seo_config.get("secondary_keywords"):
+                    seo_config["secondary_keywords"] = cleaned[1:]
 
     return project_data, interview_progress, updated_fields
 

@@ -400,8 +400,8 @@ class SessionService:
         if not seo_cfg.get("primary_keyword") and session.project_data.get("seo_keywords"):
             raw_kws = session.project_data["seo_keywords"]
             if raw_kws and raw_kws not in {"__declined__", "none", "n/a"}:
-                import re
-                parts = [p.strip().strip("\"'").strip() for p in re.split(r"[,;]", raw_kws) if p.strip()]
+                from app.services.seo.seo_service import _clean_keyword_list
+                parts = _clean_keyword_list(raw_kws)
                 if parts:
                     seo_cfg["primary_keyword"] = parts[0]
                     seo_cfg["keyword_source"] = "interview"

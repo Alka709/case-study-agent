@@ -98,3 +98,60 @@ def test_no_keyword_planner_fabrication():
     # Ensure no search volume or CPC keys in the output
     for key in ["search_volume", "volume", "cpc", "difficulty", "competition"]:
         assert key not in meta
+
+
+# -----------------------------------------------------------------
+# Clean string & formatting tests (no arrays, complete text)
+# -----------------------------------------------------------------
+
+def test_seo_metadata_clean_strings_no_array_brackets():
+    """Ensure array-like inputs are cleaned to pure strings without brackets or quotes."""
+    project = _make_project(
+        client_name="an Australian construction and real estate developer",
+        client_industry="Construction",
+        project_name="AI-Powered Tender Management System",
+        results_quantitative="65–75% reduction in customer material selection time; 50% reduction in back-and-forth interactions",
+        seo_keywords="['AI-powered tender management system', 'AI tender management software']",
+    )
+    seo_config = {"primary_keyword": "['AI-powered tender management system'"}
+    meta = generate_seo_metadata(project, seo_config)
+
+    # Check clean primary keyword
+    assert meta["primary_keyword"] == "AI-powered tender management system"
+    assert "[" not in meta["primary_keyword"] and "]" not in meta["primary_keyword"]
+    assert "'" not in meta["primary_keyword"]
+
+    # Check title_tag
+    assert not meta["title_tag"].startswith("[")
+    assert "['" not in meta["title_tag"]
+    assert 50 <= len(meta["title_tag"]) <= 65
+    assert "Jaarvis" in meta["title_tag"]
+
+    # Check meta_description
+    assert not meta["meta_description"].startswith("[")
+    assert "['" not in meta["meta_description"]
+    assert 130 <= len(meta["meta_description"]) <= 155
+    assert meta["meta_description"].endswith(".")
+    # Ensure words are not truncated mid-word
+    assert not meta["meta_description"].endswith("reduc.")
+    assert not meta["meta_description"].endswith("deliv.")
+
+
+def test_meta_description_no_word_truncation_across_cases():
+    """Ensure meta description respects 130–155 chars without cutting words or sentences."""
+    cases = [
+        ("custom CRM development Australia", "a Melbourne investment group", "40% cost reduction"),
+        ("ai customer support automation", "Australian SaaS Technology Provider", "40% reduction in query response time"),
+        ("CRM", "Acme", "reduced manual order processing"),
+        ("", "Amity Group", "Admin team reduced from 8 to 2"),
+    ]
+    for kw, client, metric in cases:
+        project = _make_project(client_name=client, results_quantitative=metric)
+        meta = generate_seo_metadata(project, {"primary_keyword": kw} if kw else {})
+        desc = meta["meta_description"]
+        assert 130 <= len(desc) <= 155, f"Length {len(desc)} out of bounds for kw={kw}"
+        assert desc.endswith("."), f"Description does not end with period: {desc}"
+        # Ensure no trailing punctuation like comma-period or cut words
+        assert ",." not in desc
+        assert ".." not in desc
+
