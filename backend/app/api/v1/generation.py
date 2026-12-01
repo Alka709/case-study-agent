@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db
 from app.services.session_service import SessionService
@@ -101,7 +102,10 @@ async def revise_draft(
         seo_config=session.seo_config or {},
     )
     session.draft = revised
+    session.traditional_seo_assessment = None
     session.workflow_state = WorkflowState.DRAFT_READY.value
+    flag_modified(session, "draft")
+    flag_modified(session, "traditional_seo_assessment")
     await db.commit()
 
     return {

@@ -118,9 +118,7 @@ export default function SessionChat() {
       setSession(data)
       setMessages(data.conversation_history)
       if (data.draft) setDraft(data.draft)
-      if (data.traditional_seo_assessment) {
-        setTraditionalSeoAssessment(data.traditional_seo_assessment)
-      }
+      setTraditionalSeoAssessment(data.traditional_seo_assessment ?? null)
       if (data.checkpoint) {
         setCheckpoint(data.checkpoint)
       }
@@ -154,6 +152,7 @@ export default function SessionChat() {
         setMessages(data.conversation_history)
         if (data.workflow_state === 'draft_ready' && data.draft) {
           setDraft(data.draft)
+          setTraditionalSeoAssessment(data.traditional_seo_assessment ?? null)
           stopPolling()
           setActivePanel('draft')
         } else if (data.workflow_state !== 'generating') {
@@ -203,6 +202,7 @@ export default function SessionChat() {
       if (result.draft_updated) {
         const draftData = await api.getDraft(sessionId)
         setDraft(draftData.draft)
+        setTraditionalSeoAssessment(draftData.draft.traditional_seo_assessment ?? null)
       }
 
       // Reload checkpoint if we're in checkpoint state
@@ -282,6 +282,7 @@ export default function SessionChat() {
     try {
       const result = await api.reviseDraft(sessionId, revisionText.trim())
       setDraft(result.draft)
+      setTraditionalSeoAssessment(result.draft.traditional_seo_assessment ?? null)
       setRevisionText('')
     } catch (err: unknown) {
       setError((err as Error).message)
@@ -401,6 +402,7 @@ export default function SessionChat() {
               sessionId={sessionId!}
               hasDraft={!!draft}
               initialAssessment={traditionalSeoAssessment}
+              onAssessmentUpdated={setTraditionalSeoAssessment}
               onDraftRevised={(revisedDraft) => {
                 setDraft(revisedDraft)
                 setTraditionalSeoAssessment(null)

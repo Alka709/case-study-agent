@@ -11,7 +11,7 @@
  * - Re-run assessment capability after revisions
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type {
   TraditionalSEOAssessment,
@@ -99,6 +99,7 @@ interface TraditionalSeoPanelProps {
   hasDraft: boolean
   initialAssessment?: TraditionalSEOAssessment | null
   onDraftRevised: (draft: DraftData) => void
+  onAssessmentUpdated?: (assessment: TraditionalSEOAssessment | null) => void
 }
 
 export default function TraditionalSeoPanel({
@@ -106,11 +107,13 @@ export default function TraditionalSeoPanel({
   hasDraft,
   initialAssessment,
   onDraftRevised,
+  onAssessmentUpdated,
 }: TraditionalSeoPanelProps) {
   const [assessment, setAssessment] = useState<TraditionalSEOAssessment | null>(
     initialAssessment || null
   )
   const [loading, setLoading] = useState(false)
+  const [hydrating, setHydrating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [expandedDim, setExpandedDim] = useState<string | null>(null)
 
@@ -121,6 +124,37 @@ export default function TraditionalSeoPanel({
   const [reviseError, setReviseError] = useState<string | null>(null)
   const [reviseSuccess, setReviseSuccess] = useState(false)
 
+  const onAssessmentUpdatedRef = useRef(onAssessmentUpdated)
+  onAssessmentUpdatedRef.current = onAssessmentUpdated
+
+  // Keep local state in sync with parent prop
+  useEffect(() => {
+    setAssessment(initialAssessment ?? null)
+  }, [initialAssessment])
+
+  // Hydrate persisted assessment from backend if not already provided by parent
+  useEffect(() => {
+    if (!hasDraft || initialAssessment || !sessionId || reviseSuccess) return
+    let cancelled = false
+    setHydrating(true)
+    api.getTraditionalSEOAssessment(sessionId)
+      .then((res) => {
+        if (!cancelled && res.assessment) {
+          setAssessment(res.assessment)
+          onAssessmentUpdatedRef.current?.(res.assessment)
+        }
+      })
+      .catch(() => {
+        // Ignore fetch failure; user can trigger assessment manually
+      })
+      .finally(() => {
+        if (!cancelled) setHydrating(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, hasDraft, initialAssessment, reviseSuccess])
+
   const handleRunAssessment = async () => {
     setLoading(true)
     setError(null)
@@ -128,6 +162,7 @@ export default function TraditionalSeoPanel({
     try {
       const res = await api.assessTraditionalSEO(sessionId)
       setAssessment(res.assessment)
+      onAssessmentUpdated?.(res.assessment)
       setSelectedRecs(new Set())
     } catch (err: unknown) {
       setError((err as Error).message || 'Failed to run traditional SEO assessment.')
@@ -170,6 +205,7 @@ export default function TraditionalSeoPanel({
       setSelectedRecs(new Set())
       setCustomInstructions('')
       setAssessment(null) // Prompt re-run on updated draft
+      onAssessmentUpdated?.(null)
       setReviseSuccess(true)
     } catch (err: unknown) {
       setReviseError((err as Error).message || 'Failed to revise draft.')
@@ -196,10 +232,16 @@ export default function TraditionalSeoPanel({
           <button
             style={assessment ? styles.secondaryBtn : styles.primaryBtn}
             onClick={handleRunAssessment}
-            disabled={loading || revising}
+            disabled={loading || revising || hydrating}
             aria-label="Run SEO Assessment"
           >
-            {loading ? '⏳ Analysing Draft…' : assessment ? '↺ Reassess Draft' : '▶ Run SEO Assessment'}
+            {loading
+              ? '⏳ Analysing Draft…'
+              : hydrating
+              ? '⏳ Loading Assessment…'
+              : assessment
+              ? '↺ Reassess Draft'
+              : '▶ Run SEO Assessment'}
           </button>
         )}
       </div>
@@ -222,7 +264,7 @@ export default function TraditionalSeoPanel({
         </div>
       )}
 
-      {loading && (
+      {(loading || hydrating) && (
         <div style={styles.shimmerContainer}>
           <div style={styles.shimmerLine} />
           <div style={{ ...styles.shimmerLine, width: '80%' }} />
@@ -230,7 +272,7 @@ export default function TraditionalSeoPanel({
         </div>
       )}
 
-      {assessment && !loading && (
+      {assessment && !loading && !hydrating && (
         <div style={styles.resultsGrid}>
           {/* Top Score Summary Banner */}
           <div style={styles.scoreBanner}>
