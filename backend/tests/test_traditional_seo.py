@@ -369,3 +369,89 @@ async def test_endpoint_traditional_revise(client: AsyncClient, db_session):
     history = res_get.json()["draft_history"]
     assert len(history) == 1
     assert history[0]["action"] == "revised_from_traditional_seo"
+
+
+# -----------------------------------------------------------------------------
+# Regression Tests for Reassess False Positives
+# -----------------------------------------------------------------------------
+
+def test_regression_raw_array_string_keyword_cleaning():
+    """Test that primary_kw formatted like \"['AI-powered tender management system']\" is cleaned and matched."""
+    raw_kw = "['AI-powered tender management system']"
+    title = "AI-Powered Tender Management System | Jaarvis Case Study"
+    res_title = evaluate_seo_title(title, raw_kw)
+    assert res_title.score >= 9.0
+    assert not any("missing" in iss.lower() for iss in res_title.issues)
+
+    meta = "How Jaarvis built an AI-powered tender management system to streamline procurement by 45%. Honest advice, engineering excellence, built to last."
+    res_meta = evaluate_meta_description(meta, raw_kw, ["tender automation"])
+    assert res_meta.score >= 8.5
+    assert not any("missing" in iss.lower() for iss in res_meta.issues)
+
+
+def test_regression_opening_text_past_table():
+    """Test that opening paragraph keyword detection succeeds when preceded by an At-a-Glance table."""
+    content = """# AI-Powered Tender Management System: Defence Modernisation
+
+| Project | Client Sector | Timeline |
+|---|---|---|
+| Tender Engine | Defence Logistics | 6 Months |
+
+Jaarvis Technologies delivered an AI-powered tender management system for defence logistics contractors across Australia.
+
+## The Business Challenge
+Manual tender reviews took 3 weeks per submission.
+"""
+    res = evaluate_keyword_optimisation(
+        content=content,
+        title="AI-Powered Tender Management System | Jaarvis Case Study",
+        primary_kw="AI-powered tender management system",
+        secondary_kws=["defence logistics"],
+    )
+    # Opening section check should succeed
+    assert any("opening section" in gp.lower() for gp in res.good_practices)
+    assert not any("opening section" in iss.lower() for iss in res.issues)
+
+
+def test_regression_multiword_density_and_h2_optional():
+    """Test multi-word phrase density (4 uses in 560 words) and H2 missing keyword as advisory without penalty."""
+    text_unit = "The enterprise operations required streamlined workflows. Our engineers deployed modern infrastructure across cloud environments. "
+    body = (
+        "# AI-Powered Tender Management System for Defence\n\n"
+        "Jaarvis built an AI-powered tender management system for automated evaluation. "
+        + (text_unit * 15)
+        + "\n\n## Technical Implementation\n\n"
+        "We incorporated the AI-powered tender management system into core workflows. "
+        + (text_unit * 15)
+        + "\n\n## Measurable Results\n\n"
+        "With the AI-powered tender management system in production, cycle times fell 45%.\n"
+    )
+    res = evaluate_keyword_optimisation(
+        content=body,
+        title="AI-Powered Tender Management System | Jaarvis Case Study",
+        primary_kw="AI-powered tender management system",
+        secondary_kws=[],
+    )
+    # 4 uses in ~500+ words should be recognized as optimal frequency (5.0 pts), not keyword stuffing
+    assert not any("stuffing" in iss.lower() for iss in res.issues)
+    assert any("optimal" in gp.lower() for gp in res.good_practices)
+
+    # H2 did not contain exact keyword phrase, but should NOT have a negative deduction
+    assert not any("H2" in d for d in res.deductions)
+    assert res.score >= 17.0
+
+
+def test_regression_banned_words_whitelists_target_keyword():
+    """Test that 'ai-powered' is not docked as a banned buzzword if it is part of primary_kw."""
+    content = (
+        "Jaarvis engineered an AI-powered tender management system for the client. "
+        + "The solution delivered 45% improvement in processing speed with 120 hours saved weekly. "
+        * 15
+    )
+    # With primary_kw = 'ai-powered tender management system'
+    score, good, issues, examples, deductions = evaluate_content_quality_deterministic(
+        content=content,
+        primary_kw="ai-powered tender management system",
+    )
+    assert not any("banned" in d.lower() for d in deductions)
+    assert any("Complies with Jaarvis brand guidelines" in g for g in good)

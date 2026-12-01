@@ -166,7 +166,9 @@ def _clean_str(val: Any) -> str:
 
 def _clean_keyword_list(val: Any) -> list[str]:
     """Parse and clean a list or delimited string of keywords into clean strings."""
-    if not val or val in {"__declined__", "none", "n/a"}:
+    if not val:
+        return []
+    if isinstance(val, str) and val.strip().lower() in {"__declined__", "none", "n/a", "[]"}:
         return []
     items: list[Any] = []
     if isinstance(val, (list, tuple, set)):

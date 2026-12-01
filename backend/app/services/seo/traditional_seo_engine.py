@@ -33,6 +33,7 @@ from app.models.traditional_seo import (
     TraditionalSEORecommendation,
 )
 from app.services.llm_client import structured_extraction
+from app.services.seo.seo_service import _clean_keyword_list, _clean_str
 from app.services.validation import AU_ENGLISH_PAIRS, BANNED_WORDS
 
 logger = logging.getLogger(__name__)
@@ -92,18 +93,46 @@ def _verdict_from_pct(pct: float) -> str:
 # Deterministic Evaluators
 # -----------------------------------------------------------------------------
 
+def _normalize_for_kw_match(text: str) -> str:
+    """Normalize text for robust keyword matching across cases, hyphens, and markdown."""
+    if not text:
+        return ""
+    # Strip markdown links e.g. [text](url) -> text
+    t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    # Strip markdown bold/italic/code/headings
+    t = re.sub(r"[\*\_`#]", " ", t)
+    # Convert hyphens, dashes, slashes to space
+    t = re.sub(r"[-–—/]+", " ", t)
+    # Strip punctuation other than letters/digits
+    t = re.sub(r"[^\w\s]", " ", t)
+    return " ".join(t.lower().split())
+
+
 def _matches_kw(text: str, kw: str) -> bool:
-    """Check if text contains the keyword directly or with common stop words."""
+    """Check if text contains the keyword directly, normalized, or with stop words."""
     if not kw or not text:
         return False
-    lower_text = text.lower()
-    lower_kw = kw.lower().strip()
-    if lower_kw in lower_text:
+    clean_kw = _clean_str(kw)
+    if not clean_kw:
+        return False
+
+    # 1. Direct lowercase substring check
+    if clean_kw.lower() in text.lower():
         return True
-    tokens = [re.escape(w) for w in lower_kw.split() if w not in ("in", "for", "at", "of", "the", "and", "a", "an")]
+
+    # 2. Normalized check (handles hyphens, markdown asterisks, case differences)
+    norm_kw = _normalize_for_kw_match(clean_kw)
+    norm_text = _normalize_for_kw_match(text)
+    if not norm_kw or not norm_text:
+        return False
+    if norm_kw in norm_text:
+        return True
+
+    # 3. Flexible phrase check allowing optional connector words
+    tokens = [re.escape(w) for w in norm_kw.split() if w not in ("in", "for", "at", "of", "the", "and", "a", "an", "with", "to")]
     if len(tokens) >= 2:
-        pattern = r"\b" + r"\b(?:\s+\w+)?\s+\b".join(tokens) + r"\b"
-        return bool(re.search(pattern, lower_text))
+        pattern = r"\b" + r"\b(?:\s+\w+){0,2}\s+\b".join(tokens) + r"\b"
+        return bool(re.search(pattern, norm_text))
     return False
 
 
@@ -163,31 +192,29 @@ def evaluate_seo_title(
             deductions.append("Title length excessively long (-3 pts).")
 
     # 2. Keyword Placement (4 pts)
-    kw_clean = (primary_kw or "").strip().lower()
+    kw_clean = _clean_str(primary_kw)
     lower_title = clean_title.lower()
 
     if kw_clean:
-        idx = lower_title.find(kw_clean)
-        if idx != -1 and idx <= 15:
+        norm_kw = _normalize_for_kw_match(kw_clean)
+        norm_title = _normalize_for_kw_match(clean_title)
+        idx = norm_title.find(norm_kw)
+        if idx != -1 and idx <= 25:
             score += 4.0
-            good.append(f"Primary keyword '{primary_kw}' appears near the beginning of the title tag.")
-        elif idx != -1:
-            score += 2.5
-            issues.append(f"Primary keyword '{primary_kw}' appears in the title but is not front-loaded.")
-            deductions.append("Keyword not placed at the start of title (-1.5 pts).")
-        elif _matches_kw(lower_title, kw_clean):
+            good.append(f"Primary keyword '{kw_clean}' appears near the beginning of the title tag.")
+        elif idx != -1 or _matches_kw(clean_title, kw_clean):
             score += 3.5
             good.append(f"Primary keyword phrase matches in the title tag.")
         else:
-            tokens = [w for w in kw_clean.split() if len(w) > 3]
-            matched = [w for w in tokens if w in lower_title]
+            tokens = [w for w in norm_kw.split() if len(w) > 3]
+            matched = [w for w in tokens if w in norm_title]
             if len(matched) >= len(tokens) * 0.5 and tokens:
-                score += 1.5
+                score += 2.0
                 issues.append(f"Only partial keyword terms ({', '.join(matched)}) found in title tag.")
-                deductions.append("Incomplete primary keyword in title (-2.5 pts).")
+                deductions.append("Incomplete primary keyword in title (-2 pts).")
             else:
                 score += 0.0
-                issues.append(f"Primary keyword '{primary_kw}' is missing from the title tag.")
+                issues.append(f"Primary keyword '{kw_clean}' is missing from the title tag.")
                 deductions.append("Primary keyword missing from title (-4 pts).")
     else:
         score += 1.0
@@ -219,6 +246,44 @@ def evaluate_seo_title(
         examples=examples,
         deductions=deductions,
     )
+
+
+def _extract_opening_body_text(content: str, max_words: int = 180) -> str:
+    """Extract opening narrative body text from case study markdown.
+
+    Skips H1/H2 headings, frontmatter / blockquote metadata, and markdown table rows.
+    """
+    lines = content.splitlines()
+    body_lines: list[str] = []
+    in_table = False
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # Skip headings
+        if stripped.startswith("#"):
+            continue
+        # Skip markdown table rows or dividers
+        if stripped.startswith("|") or stripped.endswith("|") or set(stripped).issubset({"-", "|", ":", " "}):
+            in_table = True
+            continue
+        else:
+            in_table = False
+
+        # Skip blockquote or horizontal rule
+        if stripped.startswith(">") or set(stripped).issubset({"-", "*", "_"}):
+            continue
+
+        body_lines.append(stripped)
+        if len(" ".join(body_lines).split()) >= max_words:
+            break
+
+    extracted = " ".join(body_lines)
+    if not extracted:
+        # Fallback to first non-empty words
+        extracted = " ".join(content.split()[:max_words])
+    return extracted
 
 
 def evaluate_meta_description(
@@ -275,27 +340,30 @@ def evaluate_meta_description(
 
     # 2. Keyword Presence (3.5 pts)
     lower_meta = clean_meta.lower()
-    kw_clean = (primary_kw or "").strip().lower()
+    kw_clean = _clean_str(primary_kw)
 
-    if kw_clean and (kw_clean in lower_meta or _matches_kw(lower_meta, kw_clean)):
+    if kw_clean and (kw_clean in lower_meta or _matches_kw(clean_meta, kw_clean)):
         score += 2.5
-        good.append(f"Primary keyword '{primary_kw}' is included in the meta description.")
+        good.append(f"Primary keyword '{kw_clean}' is included in the meta description.")
     elif kw_clean:
-        issues.append(f"Primary keyword '{primary_kw}' is missing from the meta description.")
-        deductions.append("Primary keyword missing from meta description (-2.5 pts).")
+        norm_kw = _normalize_for_kw_match(kw_clean)
+        norm_meta = _normalize_for_kw_match(clean_meta)
+        tokens = [w for w in norm_kw.split() if len(w) > 3]
+        matched = [w for w in tokens if w in norm_meta]
+        if len(matched) >= len(tokens) * 0.5 and tokens:
+            score += 1.5
+            good.append(f"Related primary keyword terms ({', '.join(matched)}) appear in meta description.")
+        else:
+            issues.append(f"Primary keyword '{kw_clean}' is missing from the meta description.")
+            deductions.append("Primary keyword missing from meta description (-2.5 pts).")
 
     # Check secondary keywords
-    found_sec = [s for s in (secondary_kws or []) if _matches_kw(lower_meta, s)]
+    clean_sec = _clean_keyword_list(secondary_kws or [])
+    found_sec = [s for s in clean_sec if _matches_kw(clean_meta, s)]
     if found_sec:
         score += 1.0
         good.append(f"Secondary keyword ('{found_sec[0]}') reinforced in meta description.")
-    elif secondary_kws:
-        score += 0.5
-    found_sec = [s for s in (secondary_kws or []) if s.strip().lower() in lower_meta]
-    if found_sec:
-        score += 1.0
-        good.append(f"Secondary keyword ({found_sec[0]}) reinforced in meta description.")
-    elif secondary_kws:
+    elif clean_sec:
         score += 0.5
 
     # 3. Value Proposition / Outcome orientation (2.5 pts)
@@ -341,7 +409,7 @@ def evaluate_keyword_optimisation(
     examples: list[str] = []
     deductions: list[str] = []
 
-    kw_clean = (primary_kw or "").strip().lower()
+    kw_clean = _clean_str(primary_kw)
     if not kw_clean:
         deductions.append("No target primary keyword provided (lost 18 pts).")
         issues.append("Primary target keyword is unset. Set a primary keyword to evaluate keyword optimisation.")
@@ -363,10 +431,10 @@ def evaluate_keyword_optimisation(
     clean_text = re.sub(r"[^\w\s]", " ", lower_content)
     words = clean_text.split()
     word_count = len(words)
-    kw_words = [w for w in re.sub(r"[^\w\s]", " ", kw_clean).split() if w]
+    kw_words = [w for w in re.sub(r"[^\w\s]", " ", kw_clean.lower()).split() if w]
     kw_len = len(kw_words)
 
-    # Count occurrences
+    # Count occurrences across body
     kw_count = 0
     if kw_len > 0:
         for i in range(len(words) - kw_len + 1):
@@ -374,82 +442,114 @@ def evaluate_keyword_optimisation(
                 kw_count += 1
 
     density = (kw_count * kw_len / max(1, word_count)) * 100
-    examples.append(f"Primary Keyword: '{primary_kw}' | Count: {kw_count} times | Density: {density:.2f}% | Total words: {word_count}")
+    examples.append(f"Primary Keyword: '{kw_clean}' | Count: {kw_count} times | Density: {density:.2f}% | Total words: {word_count}")
 
-    # 1. Placement in Title (3 pts)
-    if _matches_kw(title or "", kw_clean):
-        score += 3.0
-        good.append(f"Primary keyword present in SEO title.")
-    else:
-        issues.append(f"Primary keyword '{primary_kw}' not found in SEO title.")
-        deductions.append("Primary keyword missing in title (-3 pts).")
-
-    # 2. Placement in H1 (4 pts)
+    # 1. Placement in H1 (5 pts)
     h1_matches = re.findall(r"^#\s+(.+)$", content, re.MULTILINE)
-    h1_has_kw = any(_matches_kw(h, kw_clean) for h in h1_matches)
+    h1_clean_matches = [re.sub(r"[*_`]", "", h).strip() for h in h1_matches]
+    h1_has_kw = any(_matches_kw(h, kw_clean) for h in h1_clean_matches)
     if h1_has_kw:
-        score += 4.0
+        score += 5.0
         good.append(f"Primary keyword integrated naturally in H1 heading.")
     else:
-        issues.append(f"Primary keyword '{primary_kw}' missing from H1 heading.")
-        deductions.append("Primary keyword missing in H1 (-4 pts).")
-
-    # 3. Placement in Introduction (first 120 words) (4 pts)
-    intro_words = " ".join(content.split()[:120])
-    if _matches_kw(intro_words, kw_clean):
-        score += 4.0
-        good.append("Primary keyword appears within the opening paragraph (first 100 words).")
-    else:
-        issues.append(f"Primary keyword '{primary_kw}' does not appear in the opening paragraph.")
-        deductions.append("Primary keyword not introduced early in opening section (-4 pts).")
-
-    # 4. Placement in H2 Subheadings (3 pts)
-    h2_matches = re.findall(r"^##\s+(.+)$", content, re.MULTILINE)
-    h2_has_kw = any(_matches_kw(h, kw_clean) for h in h2_matches)
-    if h2_has_kw:
-        score += 3.0
-        good.append("Primary keyword appears in at least one H2 subheading.")
-    else:
-        # Check partial
-        tokens = [w for w in kw_words if len(w) > 3]
-        partial_h2 = any(any(t in h.lower() for t in tokens) for h in h2_matches)
-        if partial_h2:
-            score += 1.5
-            good.append("Related terms of primary keyword found in H2 subheadings.")
+        norm_kw = _normalize_for_kw_match(kw_clean)
+        tokens = [w for w in norm_kw.split() if len(w) > 3]
+        partial_h1 = any(any(t in _normalize_for_kw_match(h) for t in tokens) for h in h1_clean_matches)
+        if partial_h1:
+            score += 2.5
+            issues.append(f"H1 heading contains partial terms of '{kw_clean}' but not the complete phrase.")
+            deductions.append("Incomplete primary keyword in H1 (-2.5 pts).")
         else:
-            issues.append(f"Primary keyword '{primary_kw}' not found in any H2 subheadings.")
-            deductions.append("Primary keyword absent from H2 subheadings (-3 pts).")
+            issues.append(f"Primary keyword '{kw_clean}' missing from H1 heading.")
+            deductions.append("Primary keyword missing in H1 (-5 pts).")
 
-    # 5. Frequency & Density (3 pts)
-    if 0.6 <= density <= 2.2:
-        score += 3.0
-        good.append(f"Keyword density ({density:.2f}%) is in the natural, safe zone (0.6%–2.2%).")
-    elif kw_count > 0 and density < 0.6:
-        score += 1.5
-        issues.append(f"Keyword density ({density:.2f}%) is slightly low — consider using the keyword 1–2 more times.")
-        deductions.append("Keyword density slightly low (-1.5 pts).")
-    elif density > 2.5:
-        score += 0.5
-        issues.append(f"Keyword density ({density:.2f}%) is too high (> 2.5%) — risk of keyword stuffing.")
-        deductions.append("Keyword density exceeds safe threshold (-2.5 pts).")
-    elif kw_count == 0:
-        issues.append(f"Primary keyword '{primary_kw}' never appears in body content.")
-        deductions.append("Primary keyword completely absent in body text (-3 pts).")
+    # 2. Placement in Introduction (first narrative paragraph / opening 180 body words) (5 pts)
+    opening_text = _extract_opening_body_text(content, max_words=180)
+    if _matches_kw(opening_text, kw_clean):
+        score += 5.0
+        good.append("Primary keyword appears within the opening section narrative.")
+    else:
+        norm_kw = _normalize_for_kw_match(kw_clean)
+        tokens = [w for w in norm_kw.split() if len(w) > 3]
+        partial_intro = sum(1 for t in tokens if t in _normalize_for_kw_match(opening_text))
+        if tokens and partial_intro >= len(tokens) * 0.6:
+            score += 3.0
+            good.append("Related primary keyword concepts introduced in opening section narrative.")
+        else:
+            issues.append(f"Primary keyword '{kw_clean}' does not appear in the opening section narrative.")
+            deductions.append("Primary keyword not introduced early in opening section (-5 pts).")
 
-    # 6. Secondary Keywords (3 pts)
-    if secondary_kws:
-        found_sec = [s for s in secondary_kws if s.strip().lower() in lower_content]
-        if len(found_sec) >= min(2, len(secondary_kws)):
+    # 3. Frequency & Density (5 pts)
+    # Handle multi-word phrases vs single/two-word keywords
+    if kw_len >= 3:
+        # For 3+ word phrases, natural frequency (2-5 occurrences) is optimal; density math can be artificially inflated by phrase length
+        if 2 <= kw_count <= 5:
+            score += 5.0
+            good.append(f"Primary keyphrase appears {kw_count} times naturally across the narrative (optimal: 2–5 times).")
+        elif kw_count == 1:
+            score += 3.5
+            issues.append(f"Primary keyphrase appears only once in body content — reinforce 1–2 more times in solution/results.")
+            deductions.append("Primary keyphrase underrepresented in body text (-1.5 pts).")
+        elif kw_count > 5 and density > 3.0:
+            score += 2.0
+            issues.append(f"Primary keyphrase appears {kw_count} times (density {density:.2f}%) — risk of repetitive keyword stuffing.")
+            deductions.append("Primary keyphrase overused (-3 pts).")
+        elif kw_count == 0:
+            issues.append(f"Primary keyword '{kw_clean}' never appears in body content.")
+            deductions.append("Primary keyword completely absent in body text (-5 pts).")
+        else:
+            score += 4.0
+            good.append(f"Primary keyphrase frequency ({kw_count} times) is well-distributed.")
+    else:
+        # Standard density thresholds for shorter keywords
+        if 0.6 <= density <= 2.5:
+            score += 5.0
+            good.append(f"Keyword density ({density:.2f}%) is in the natural, safe zone (0.6%–2.5%).")
+        elif kw_count > 0 and density < 0.6:
+            score += 3.0
+            issues.append(f"Keyword density ({density:.2f}%) is slightly low — consider using the keyword 1–2 more times.")
+            deductions.append("Keyword density slightly low (-2 pts).")
+        elif density > 2.5:
+            score += 1.5
+            issues.append(f"Keyword density ({density:.2f}%) is too high (> 2.5%) — risk of keyword stuffing.")
+            deductions.append("Keyword density exceeds safe threshold (-3.5 pts).")
+        elif kw_count == 0:
+            issues.append(f"Primary keyword '{kw_clean}' never appears in body content.")
+            deductions.append("Primary keyword completely absent in body text (-5 pts).")
+
+    # 4. Secondary Keywords (3 pts)
+    clean_sec = _clean_keyword_list(secondary_kws or [])
+    if clean_sec:
+        found_sec = [s for s in clean_sec if _matches_kw(content, s)]
+        if len(found_sec) >= min(2, len(clean_sec)):
             score += 3.0
             good.append(f"Secondary keywords supported ({', '.join(found_sec)}).")
         elif len(found_sec) > 0:
             score += 2.0
             good.append(f"Secondary keyword '{found_sec[0]}' present in content.")
         else:
-            issues.append(f"None of the {len(secondary_kws)} secondary keywords appear in the draft.")
-            deductions.append("Secondary keywords not incorporated (-2 pts).")
+            issues.append(f"None of the {len(clean_sec)} secondary keywords appear in the draft.")
+            deductions.append("Secondary keywords not incorporated (-1.5 pts).")
     else:
+        score += 3.0
+
+    # 5. Placement in H2 Subheadings (2 pts - Advisory, not punitive deduction)
+    h2_matches = re.findall(r"^##\s+(.+)$", content, re.MULTILINE)
+    h2_clean_matches = [re.sub(r"[*_`]", "", h).strip() for h in h2_matches]
+    h2_has_kw = any(_matches_kw(h, kw_clean) for h in h2_clean_matches)
+    if h2_has_kw:
         score += 2.0
+        good.append("Primary keyword appears in at least one H2 subheading.")
+    else:
+        norm_kw = _normalize_for_kw_match(kw_clean)
+        tokens = [w for w in norm_kw.split() if len(w) > 3]
+        partial_h2 = any(any(t in _normalize_for_kw_match(h) for t in tokens) for h in h2_clean_matches)
+        if partial_h2:
+            score += 1.5
+            good.append("Related terms of primary keyword found in H2 subheadings.")
+        else:
+            score += 1.0
+            issues.append(f"Optional optimization: Consider weaving the primary keyword '{kw_clean}' into one H2 subheading if natural.")
 
     score = min(float(weight), round(score, 1))
     pct = round((score / weight) * 100, 1)
@@ -461,7 +561,7 @@ def evaluate_keyword_optimisation(
         score=score,
         percentage=pct,
         verdict=_verdict_from_pct(pct),
-        summary=f"Keyword '{primary_kw}' density {density:.2f}% with {score}/{weight} points earned.",
+        summary=f"Keyword '{kw_clean}' density {density:.2f}% with {score}/{weight} points earned.",
         good_practices=good,
         issues=issues,
         examples=examples,
@@ -659,6 +759,9 @@ def evaluate_image_optimisation(
 def evaluate_content_quality_deterministic(
     content: str,
     weight: int = 15,
+    primary_kw: str = "",
+    secondary_kws: Optional[list[str]] = None,
+    project_name: str = "",
 ) -> tuple[float, list[str], list[str], list[str], list[str]]:
     """Deterministic portion of content quality: length, banned words, AU spelling."""
     score = 0.0
@@ -692,9 +795,19 @@ def evaluate_content_quality_deterministic(
         deductions.append("Excessive word count (-2.5 pts).")
 
     # 2. Banned vocabulary checks (4 pts)
+    # Whitelist terms that are explicitly part of approved primary/secondary keywords or project name
+    whitelist_context = " ".join([
+        _clean_str(primary_kw).lower(),
+        " ".join(_clean_keyword_list(secondary_kws or [])).lower(),
+        (project_name or "").lower(),
+    ])
+
     lower = content.lower()
     found_banned = []
     for banned in BANNED_WORDS:
+        # If the banned word is part of the approved target keyword phrase (e.g. 'ai-powered'), skip penalty
+        if banned.lower() in whitelist_context:
+            continue
         pattern = r"\b" + re.escape(banned) + r"\b"
         if re.search(pattern, lower):
             found_banned.append(banned)
@@ -844,6 +957,10 @@ Evaluation instructions:
    - Score out of 2.0.
 
 4. Provide 3-5 prioritised, highly actionable recommendations for improvement with concrete fixes.
+IMPORTANT CONSTRAINTS:
+- Base all recommendations strictly on the content provided above.
+- NEVER suggest fabricated client names, unstated customer quotes/testimonials, invented metrics/percentages, or new technologies not present in the draft.
+- Recommendations must focus solely on on-page SEO, phrasing, keyword placement, heading hierarchy, meta tags, and narrative clarity.
 Be rigorous: do NOT award full marks automatically. Cite specific phrases or headings where relevant."""
 
     try:
@@ -872,8 +989,8 @@ async def evaluate_traditional_seo(
     seo_meta = seo_metadata or {}
     title = seo_meta.get("title_tag", "")
     meta_desc = seo_meta.get("meta_description", "")
-    primary_kw = (primary_keyword or seo_meta.get("primary_keyword", "") or "").strip()
-    secondary_kws = secondary_keywords or []
+    primary_kw = _clean_str(primary_keyword or seo_meta.get("primary_keyword", ""))
+    secondary_kws = _clean_keyword_list(secondary_keywords or seo_meta.get("secondary_keywords") or [])
     briefs = image_briefs or []
 
     # 1. Dimension 1: SEO Title (10 pts)
@@ -896,7 +1013,7 @@ async def evaluate_traditional_seo(
 
     # 7. Content Quality Deterministic portion (base 12 pts)
     cq_base, cq_good, cq_issues, cq_examples, cq_deductions = evaluate_content_quality_deterministic(
-        content, weight=12
+        content, weight=12, primary_kw=primary_kw, secondary_kws=secondary_kws,
     )
 
     # 8. Trust & Credibility Deterministic portion (base 8 pts)

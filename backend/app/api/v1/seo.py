@@ -126,19 +126,21 @@ async def assess_traditional_seo(
 
     # 2. Keywords
     seo_config = session.seo_config or {}
-    primary_kw = request.primary_keyword or seo_config.get("primary_keyword")
+    from app.services.seo.seo_service import _clean_str, _clean_keyword_list
+    primary_kw = _clean_str(request.primary_keyword or seo_config.get("primary_keyword"))
     if not primary_kw and session.draft and session.draft.get("seo_metadata"):
-        primary_kw = session.draft["seo_metadata"].get("primary_keyword")
+        primary_kw = _clean_str(session.draft["seo_metadata"].get("primary_keyword"))
 
     # If keyword is completely missing, attempt LLM suggestion if none provided
     if not primary_kw and session.project_data:
         try:
             suggested = await suggest_keywords(session.project_data, seo_config)
-            primary_kw = suggested.get("primary_keyword", "")
+            primary_kw = _clean_str(suggested.get("primary_keyword", ""))
         except Exception:
             primary_kw = ""
 
-    secondary_kws = request.secondary_keywords or seo_config.get("secondary_keywords") or []
+    raw_secondary = request.secondary_keywords or seo_config.get("secondary_keywords") or []
+    secondary_kws = _clean_keyword_list(raw_secondary)
 
     # 3. Metadata & Image briefs
     seo_meta = (
