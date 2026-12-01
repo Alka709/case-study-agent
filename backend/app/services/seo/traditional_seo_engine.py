@@ -899,6 +899,9 @@ async def run_llm_semantic_evaluation(
     meta_desc: str,
     primary_kw: str,
     secondary_kws: list[str],
+    word_count: int = 0,
+    full_mark_dimensions: Optional[list[str]] = None,
+    deterministic_deductions: Optional[list[str]] = None,
 ) -> dict:
     """Run structured LLM analysis on search intent, depth, readability, and evidence quality."""
     schema = """
@@ -928,6 +931,22 @@ async def run_llm_semantic_evaluation(
 }
 """
 
+    full_marks_note = (
+        f"- Dimensions ALREADY at 100% (DO NOT suggest changes to these): {', '.join(full_mark_dimensions)}\n"
+        if full_mark_dimensions
+        else ""
+    )
+    deductions_note = (
+        f"- Deterministic deductions already detected: {'; '.join(deterministic_deductions)}\n"
+        if deterministic_deductions
+        else ""
+    )
+    length_rule = (
+        f"- Current word count is {word_count} words (below the 800-word B2B standard). NEVER recommend condensing, shortening, trimming, or reducing sentence count.\n"
+        if 0 < word_count < 800
+        else ""
+    )
+
     prompt = f"""You are a senior technical SEO auditor evaluating an unpublished Jaarvis Technologies B2B case study.
 Evaluate the content strictly against traditional on-page SEO, commercial search intent, and editorial credibility.
 
@@ -936,7 +955,10 @@ Metadata:
 - Meta Description: "{meta_desc}"
 - Primary Target Keyword: "{primary_kw}"
 - Secondary Keywords: {secondary_kws}
+- Draft Word Count: {word_count}
 
+Deterministic Context:
+{full_marks_note}{deductions_note}{length_rule}
 Content:
 \"\"\"
 {content[:4000]}
@@ -956,11 +978,13 @@ Evaluation instructions:
    - Assess authentic evidence, technical depth, and believable outcomes (no hyperbolic puffery).
    - Score out of 2.0.
 
-4. Provide 3-5 prioritised, highly actionable recommendations for improvement with concrete fixes.
+4. Provide 2-4 prioritised, actionable semantic recommendations ONLY for dimensions that have not achieved full marks.
 IMPORTANT CONSTRAINTS:
 - Base all recommendations strictly on the content provided above.
 - NEVER suggest fabricated client names, unstated customer quotes/testimonials, invented metrics/percentages, or new technologies not present in the draft.
-- Recommendations must focus solely on on-page SEO, phrasing, keyword placement, heading hierarchy, meta tags, and narrative clarity.
+- NEVER suggest changing dimensions already at 100% (such as SEO Title or Heading Structure when full marks are already awarded).
+- NEVER suggest condensing or shortening the draft if word count is under 800 words.
+- Recommendations must focus on semantic clarity, commercial search intent alignment, heading/body phrasing, or expanding existing verified details.
 Be rigorous: do NOT award full marks automatically. Cite specific phrases or headings where relevant."""
 
     try:
@@ -969,6 +993,274 @@ Be rigorous: do NOT award full marks automatically. Cite specific phrases or hea
     except Exception as exc:
         logger.warning("LLM semantic SEO evaluation failed, falling back to deterministic baseline: %s", exc)
         return {}
+
+
+def _build_deterministic_recommendations(
+    dimension_map: dict[str, DimensionDetail],
+    content: str,
+    primary_kw: str,
+    secondary_kws: list[str],
+    word_count: int,
+) -> list[tuple[float, TraditionalSEORecommendation]]:
+    """Build actionable, deduction-driven recommendations ranked by recoverable points."""
+    items: list[tuple[float, TraditionalSEORecommendation]] = []
+
+    def _add(
+        recoverable: float,
+        priority: str,
+        dimension: str,
+        recommendation: str,
+        fix: str,
+        example: Optional[str] = None,
+    ) -> None:
+        items.append((
+            recoverable,
+            TraditionalSEORecommendation(
+                priority=priority,
+                dimension=dimension,
+                recommendation=recommendation,
+                fix=fix,
+                example=example,
+            ),
+        ))
+
+    # 1. SEO Title (only when deductions exist)
+    dim_title = dimension_map["seo_title"]
+    if dim_title.deductions:
+        joined = " ".join(dim_title.deductions).lower()
+        if "missing from title" in joined or "incomplete" in joined:
+            _add(
+                dim_title.weight - dim_title.score,
+                "high",
+                dim_title.name,
+                f"Include the primary keyword '{primary_kw}' near the start of the SEO title tag.",
+                f"Update the SEO title tag so '{primary_kw}' appears in the first 25 characters while staying within 50–65 characters.",
+                dim_title.examples[0] if dim_title.examples else None,
+            )
+        if "short" in joined or "long" in joined:
+            _add(
+                dim_title.weight - dim_title.score,
+                "medium",
+                dim_title.name,
+                dim_title.issues[0] if dim_title.issues else "Adjust SEO title tag length.",
+                "Refine the SEO title tag to 50–65 characters so it displays cleanly in search results without truncation.",
+                dim_title.examples[0] if dim_title.examples else None,
+            )
+
+    # 2. Meta Description (only when deductions exist)
+    dim_meta = dimension_map["meta_description"]
+    if dim_meta.deductions:
+        joined = " ".join(dim_meta.deductions).lower()
+        if "missing from meta" in joined:
+            _add(
+                2.5,
+                "high",
+                dim_meta.name,
+                f"Include the primary keyword '{primary_kw}' in the meta description.",
+                f"Rewrite the meta description (130–155 chars) to include '{primary_kw}' naturally alongside a verified business outcome.",
+                dim_meta.examples[0] if dim_meta.examples else None,
+            )
+        if "short" in joined or "exceeds" in joined or "poor" in joined:
+            _add(
+                1.5,
+                "medium",
+                dim_meta.name,
+                "Optimise meta description length to 130–155 characters.",
+                "Adjust the meta description to 130–155 characters so the full summary appears in search snippets.",
+                dim_meta.examples[0] if dim_meta.examples else None,
+            )
+        if "outcome" in joined:
+            _add(
+                1.5,
+                "medium",
+                dim_meta.name,
+                "Add a concrete action or outcome verb to the meta description.",
+                "Include measurable delivery phrasing (e.g. 'delivered', 'reduced', 'automated') within the meta description.",
+                dim_meta.examples[0] if dim_meta.examples else None,
+            )
+
+    # 3. Keyword Optimisation
+    dim_kw = dimension_map["keyword_optimisation"]
+    if dim_kw.deductions or dim_kw.score < dim_kw.weight:
+        kw_ex = dim_kw.examples[0] if dim_kw.examples else None
+        for ded in dim_kw.deductions:
+            dl = ded.lower()
+            if "missing in h1" in dl or "incomplete primary keyword in h1" in dl:
+                _add(
+                    5.0 if "missing" in dl else 2.5,
+                    "high",
+                    dim_kw.name,
+                    f"Include the primary keyword '{primary_kw}' in the top-level # H1 heading.",
+                    f"Update the single # H1 heading so it naturally incorporates '{primary_kw}'.",
+                    kw_ex,
+                )
+            elif "opening section" in dl:
+                _add(
+                    5.0,
+                    "high",
+                    dim_kw.name,
+                    f"Introduce the primary keyword '{primary_kw}' in the opening narrative paragraph.",
+                    f"Work '{primary_kw}' naturally into the first 1–2 sentences of the Executive Summary / opening paragraph.",
+                    kw_ex,
+                )
+            elif "underrepresented" in dl or "slightly low" in dl or "completely absent" in dl:
+                _add(
+                    3.0,
+                    "high" if "absent" in dl else "medium",
+                    dim_kw.name,
+                    f"Reinforce the primary keyword '{primary_kw}' naturally in the body sections.",
+                    f"Include '{primary_kw}' 2–4 times total across the Business Challenge, Solution, and Results sections without forcing phrasing.",
+                    kw_ex,
+                )
+            elif "overused" in dl or "exceeds safe threshold" in dl:
+                _add(
+                    3.0,
+                    "high",
+                    dim_kw.name,
+                    f"Reduce keyword repetition for '{primary_kw}' to avoid keyword stuffing.",
+                    f"Replace excess uses of '{primary_kw}' with natural descriptive synonyms so the exact phrase appears 2–5 times.",
+                    kw_ex,
+                )
+            elif "secondary keywords" in dl:
+                clean_sec = _clean_keyword_list(secondary_kws or [])
+                missing_sec = [s for s in clean_sec if not _matches_kw(content, s)]
+                sec_list = ", ".join(missing_sec) if missing_sec else ", ".join(clean_sec)
+                _add(
+                    1.5,
+                    "medium",
+                    dim_kw.name,
+                    f"Incorporate missing secondary keywords into the draft: {sec_list}.",
+                    f"Weave these secondary keywords naturally into the Business Challenge, Solution, or Technical Architecture sections without fabricating capabilities: {sec_list}.",
+                    kw_ex,
+                )
+
+    # 4. Heading Structure
+    dim_headings = dimension_map["heading_structure"]
+    if dim_headings.deductions:
+        _add(
+            dim_headings.weight - dim_headings.score,
+            "high" if dim_headings.score < dim_headings.weight * 0.6 else "medium",
+            dim_headings.name,
+            dim_headings.issues[0] if dim_headings.issues else "Fix heading hierarchy.",
+            "Ensure exactly one # H1 heading at the top, followed by 3+ descriptive ## H2 sections (Challenge, Solution, Results) and nested ### H3 subheadings.",
+            dim_headings.examples[0] if dim_headings.examples else None,
+        )
+
+    # 5. Content Quality (Deterministic)
+    dim_cq = dimension_map["content_quality"]
+    for ded in dim_cq.deductions:
+        dl = ded.lower()
+        if "word count" in dl and word_count < 800:
+            _add(
+                3.5 if word_count < 600 else 1.5,
+                "high" if word_count < 600 else "medium",
+                dim_cq.name,
+                f"Expand draft depth from {word_count} words toward the 800-word B2B case study minimum.",
+                "Expand the Business Challenge, Solution Architecture, and Implementation Workflow sections using ONLY verified facts already collected in the session—do not invent metrics, client names, or unstated technologies.",
+                f"Current word count: {word_count} words (target: 800–1,500 words).",
+            )
+        elif "excessive word count" in dl:
+            _add(
+                2.5,
+                "medium",
+                dim_cq.name,
+                f"Tighten draft length from {word_count} words to 800–1,600 words.",
+                "Remove repetitive phrasing across sections while preserving all verified technical and outcome facts.",
+                f"Current word count: {word_count} words.",
+            )
+        elif "banned buzzwords" in dl:
+            _add(
+                2.0,
+                "high",
+                dim_cq.name,
+                "Remove banned marketing hype terms from the draft.",
+                "Replace flagged buzzwords with calm, plain-spoken technical descriptions that comply with Jaarvis brand guidelines.",
+            )
+        elif "us english" in dl:
+            _add(
+                1.5,
+                "medium",
+                dim_cq.name,
+                "Standardise spelling to Australian English.",
+                "Convert US spellings (e.g. 'optimize', 'organization', 'centralized') to Australian English ('optimise', 'organisation', 'centralised').",
+            )
+
+    # 6. Internal Linking
+    dim_links = dimension_map["internal_linking"]
+    if dim_links.deductions:
+        _add(
+            dim_links.weight - dim_links.score,
+            "medium",
+            dim_links.name,
+            "Add contextual internal links to relevant Jaarvis service pages.",
+            "Embed 2–3 natural markdown links to relevant Jaarvis offerings (e.g. [AI solutions](/our-services/ai-solutions/) or [custom software development](/our-services/custom-software-development/)) inside the Solution section.",
+            dim_links.examples[0] if dim_links.examples else None,
+        )
+
+    # 7. Image Optimisation
+    dim_images = dimension_map["image_optimisation"]
+    if dim_images.deductions:
+        _add(
+            dim_images.weight - dim_images.score,
+            "medium",
+            dim_images.name,
+            dim_images.issues[0] if dim_images.issues else "Add visual asset briefs with descriptive alt text.",
+            "Ensure at least 2 visual asset briefs are included with 20–125 character descriptive alt text.",
+            dim_images.examples[0] if dim_images.examples else None,
+        )
+
+    # 8. Trust & Credibility (Deterministic)
+    dim_tc = dimension_map["trust_credibility"]
+    for ded in dim_tc.deductions:
+        dl = ded.lower()
+        if "confirm" in dl:
+            _add(
+                1.5,
+                "medium",
+                dim_tc.name,
+                "Resolve unverified [CONFIRM] claim(s) or pending testimonial placeholders.",
+                "Obtain stakeholder sign-off for the flagged [CONFIRM] item(s), or remove unconfirmed testimonial placeholder lines if no client quote is available—never fabricate a quote.",
+            )
+        elif "quantitative" in dl:
+            _add(
+                4.0,
+                "high",
+                dim_tc.name,
+                "Add verified quantitative outcomes if available from the project.",
+                "Include stakeholder-confirmed percentage or operational time-saving figures; leave unconfirmed items absent rather than estimating numbers.",
+            )
+
+    return items
+
+
+def _is_llm_rec_valid(
+    rec: dict,
+    dimension_map: dict[str, DimensionDetail],
+    word_count: int,
+) -> bool:
+    """Filter out LLM recommendations that target full-mark dimensions or contradict deterministic rules."""
+    dim_label = str(rec.get("dimension", "")).lower()
+    text_blob = f"{rec.get('recommendation', '')} {rec.get('fix', '')}".lower()
+
+    # 1. Block recommendations targeting dimensions already at full marks (or no deductions)
+    for d in dimension_map.values():
+        if d.name.lower() in dim_label or d.key.replace("_", " ") in dim_label:
+            if d.score >= d.weight:
+                return False
+
+    # Block title tag / meta description rewrites when those dimensions already earned max / no deductions
+    if ("title tag" in text_blob or "seo title" in text_blob) and not dimension_map["seo_title"].deductions:
+        return False
+    if "meta description" in text_blob and not dimension_map["meta_description"].deductions:
+        return False
+
+    # 2. Block advice to condense/shorten text when word_count is already below 800
+    if word_count < 800:
+        condense_terms = ("condense", "shorten", "trim", "fewer sentences", "more concise", "reduce word count", "too long")
+        if any(term in text_blob for term in condense_terms):
+            return False
+
+    return True
 
 
 # -----------------------------------------------------------------------------
@@ -992,6 +1284,7 @@ async def evaluate_traditional_seo(
     primary_kw = _clean_str(primary_keyword or seo_meta.get("primary_keyword", ""))
     secondary_kws = _clean_keyword_list(secondary_keywords or seo_meta.get("secondary_keywords") or [])
     briefs = image_briefs or []
+    word_count = len(content.split())
 
     # 1. Dimension 1: SEO Title (10 pts)
     dim_title = evaluate_seo_title(title, primary_kw, weight=DIMENSION_WEIGHTS["seo_title"])
@@ -1021,6 +1314,19 @@ async def evaluate_traditional_seo(
         content, weight=8
     )
 
+    # Build deterministic context for the LLM so semantic suggestions don't contradict scores
+    det_dims = [dim_title, dim_meta, dim_kw, dim_headings, dim_links, dim_images]
+    full_mark_dims = [
+        f"{d.name} ({d.score}/{d.weight})"
+        for d in det_dims
+        if d.score >= d.weight or not d.deductions
+    ]
+    det_deductions: list[str] = []
+    for d in det_dims:
+        det_deductions.extend(d.deductions)
+    det_deductions.extend(cq_deductions)
+    det_deductions.extend(tc_deductions)
+
     # 9. LLM Qualitative Evaluation for Intent (15 pts), CQ modifier (3 pts), TC modifier (2 pts)
     llm_res = await run_llm_semantic_evaluation(
         content=content,
@@ -1028,6 +1334,9 @@ async def evaluate_traditional_seo(
         meta_desc=meta_desc,
         primary_kw=primary_kw,
         secondary_kws=secondary_kws,
+        word_count=word_count,
+        full_mark_dimensions=full_mark_dims,
+        deterministic_deductions=det_deductions,
     )
 
     # Search Intent (15 pts)
@@ -1134,38 +1443,58 @@ async def evaluate_traditional_seo(
         all_good.extend(d.good_practices)
         all_issues.extend(d.issues)
 
-    # Prioritised Recommendations
-    recs: list[TraditionalSEORecommendation] = []
+    # Prioritised Recommendations (Deterministic-first, deduction-aligned)
+    det_scored_recs = _build_deterministic_recommendations(
+        dimension_map=dimension_map,
+        content=content,
+        primary_kw=primary_kw,
+        secondary_kws=secondary_kws,
+        word_count=word_count,
+    )
+    priority_order = {"high": 0, "medium": 1, "low": 2}
+    det_scored_recs.sort(
+        key=lambda pair: (priority_order.get(pair[1].priority.lower(), 1), -pair[0])
+    )
+    recs: list[TraditionalSEORecommendation] = [pair[1] for pair in det_scored_recs]
+    seen_keys = {(r.dimension.lower(), r.recommendation[:60].lower()) for r in recs}
+
+    # Merge valid, non-contradictory LLM semantic recommendations
     if llm_res.get("recommendations"):
         for r in llm_res["recommendations"]:
-            if isinstance(r, dict) and r.get("recommendation"):
-                recs.append(
-                    TraditionalSEORecommendation(
-                        priority=r.get("priority", "medium"),
-                        dimension=r.get("dimension", "General"),
-                        recommendation=r["recommendation"],
-                        fix=r.get("fix"),
-                        example=r.get("example"),
-                    )
+            if not isinstance(r, dict) or not r.get("recommendation"):
+                continue
+            if not _is_llm_rec_valid(r, dimension_map, word_count):
+                continue
+            dim_name = r.get("dimension", "Search Intent & Content Relevance")
+            rec_text = r["recommendation"]
+            key = (dim_name.lower(), rec_text[:60].lower())
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            recs.append(
+                TraditionalSEORecommendation(
+                    priority=r.get("priority", "medium"),
+                    dimension=dim_name,
+                    recommendation=rec_text,
+                    fix=r.get("fix"),
+                    example=r.get("example"),
                 )
+            )
 
-    # If LLM didn't return recommendations or returned fewer than 3, generate from deterministic issues
-    if len(recs) < 3:
-        for d in dimension_map.values():
-            if d.score < d.weight * 0.8 and d.issues:
-                priority = "high" if d.score < d.weight * 0.5 else "medium"
-                recs.append(
-                    TraditionalSEORecommendation(
-                        priority=priority,
-                        dimension=d.name,
-                        recommendation=d.issues[0],
-                        fix=d.deductions[0] if d.deductions else None,
-                        example=d.examples[0] if d.examples else None,
-                    )
+    # Surface optional H2 placement advice only as low priority at the end if applicable
+    for iss in dim_kw.issues:
+        if iss.lower().startswith("optional optimization:"):
+            recs.append(
+                TraditionalSEORecommendation(
+                    priority="low",
+                    dimension=dim_kw.name,
+                    recommendation=iss,
+                    fix=f"If natural, weave '{primary_kw}' into one ## H2 subheading.",
+                    example=dim_kw.examples[0] if dim_kw.examples else None,
                 )
+            )
 
-    # Sort recommendations by priority (high first, then medium, then low)
-    priority_order = {"high": 0, "medium": 1, "low": 2}
+    # Sort final recommendations by priority (high first, then medium, then low)
     recs.sort(key=lambda x: priority_order.get(x.priority.lower(), 1))
 
     return TraditionalSEOAssessment(

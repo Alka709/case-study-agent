@@ -455,3 +455,87 @@ def test_regression_banned_words_whitelists_target_keyword():
     )
     assert not any("banned" in d.lower() for d in deductions)
     assert any("Complies with Jaarvis brand guidelines" in g for g in good)
+
+
+@pytest.mark.asyncio
+async def test_regression_recommendations_prioritise_actual_deductions_and_filter_contradictions():
+    """Verify recommendations reflect deterministic deductions and filter out full-mark or contradictory LLM recs."""
+    content = """# Enterprise AI Knowledge Assistant for Real Estate
+
+Jaarvis built an AI Knowledge Assistant to help property teams resolve manual enquiries faster.
+
+## The Challenge
+
+Staff spent hours manually checking fragmented records.
+
+## The Solution
+
+We deployed an AI Knowledge Assistant using [AI solutions](/our-services/ai-solutions/) and [custom software development](/our-services/custom-software-development/).
+
+## Results
+
+70% reduction in response time and 120 hours saved monthly.
+
+> Client Quote: Pending [CONFIRM with client]
+"""
+    meta = {
+        "title_tag": "Enterprise Ai Knowledge Assistant Solutions | Jaarvis Case Study",
+        "meta_description": "How Jaarvis delivered AI Knowledge Assistant for a real estate developer, cutting response times by 70%. Honest advice, built to last.",
+        "primary_keyword": "AI Knowledge Assistant",
+        "secondary_keywords": ["RAG development", "AI solutions for real estate"],
+    }
+    mock_llm_response = {
+        "search_intent_score": 13.0,
+        "search_intent_summary": "Strong commercial focus.",
+        "search_intent_good": ["Clear enterprise framing."],
+        "search_intent_issues": ["Highlight commercial scalability."],
+        "content_quality_score": 2.5,
+        "trust_credibility_score": 1.5,
+        "recommendations": [
+            {
+                "priority": "high",
+                "dimension": "SEO Title",
+                "recommendation": "Enhance the title tag to reflect unique benefits.",
+                "fix": "Rewrite the title tag.",
+            },
+            {
+                "priority": "medium",
+                "dimension": "Content Quality & Readability",
+                "recommendation": "Condense the Results section for brevity.",
+                "fix": "Summarize key points in fewer sentences.",
+            },
+            {
+                "priority": "medium",
+                "dimension": "Search Intent & Content Relevance",
+                "recommendation": "Emphasise ROI for Australian property operations leaders.",
+                "fix": "Clarify how automated retrieval scales across Owners Corporations.",
+            },
+        ],
+    }
+
+    with patch(
+        "app.services.seo.traditional_seo_engine.structured_extraction",
+        new_callable=AsyncMock,
+        return_value=mock_llm_response,
+    ):
+        assessment = await evaluate_traditional_seo(
+            content=content,
+            seo_metadata=meta,
+            primary_keyword="AI Knowledge Assistant",
+            secondary_keywords=["RAG development", "AI solutions for real estate"],
+            image_briefs=SAMPLE_WELL_OPTIMISED_BRIEFS,
+        )
+
+    rec_texts = " | ".join(f"{r.dimension}: {r.recommendation}" for r in assessment.prioritised_recommendations).lower()
+
+    # 1. Full-mark SEO Title and contradictory 'condense' advice when <800 words must be filtered out
+    assert "title tag" not in rec_texts
+    assert "condense" not in rec_texts
+
+    # 2. Real deterministic deductions must be surfaced as actionable recommendations
+    assert "secondary keywords" in rec_texts
+    assert "rag development" in rec_texts
+    assert "expand draft depth" in rec_texts
+    assert "[confirm]" in rec_texts
+    # 3. Valid semantic recommendation is still retained
+    assert "australian property operations" in rec_texts
