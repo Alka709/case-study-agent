@@ -44,6 +44,9 @@ app = FastAPI(
     version="1.0.0",
     description="Conversational AI agent for generating SEO-optimised Jaarvis Technologies case studies.",
     lifespan=lifespan,
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    openapi_url="/api/openapi.json",
 )
 
 app.add_middleware(
