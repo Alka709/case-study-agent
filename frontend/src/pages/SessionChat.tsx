@@ -100,14 +100,12 @@ export default function SessionChat() {
   const [draft, setDraft] = useState<DraftData | null>(null)
   const [checkpoint, setCheckpoint] = useState<CheckpointData | null>(null)
   const [checkpointFormatted, setCheckpointFormatted] = useState<string>('')
-  const [uploadingFile, setUploadingFile] = useState(false)
   const [revisionText, setRevisionText] = useState('')
   const [revising, setRevising] = useState(false)
   const [traditionalSeoAssessment, setTraditionalSeoAssessment] = useState<TraditionalSEOAssessment | null>(null)
   const [pollingGeneration, setPollingGeneration] = useState(false)
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
   const pollingRef = useRef<number | null>(null)
 
   // Load session on mount
@@ -224,27 +222,6 @@ export default function SessionChat() {
     }
   }
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file || !sessionId) return
-    setUploadingFile(true)
-    setError(null)
-    try {
-      const result = await api.uploadDocument(sessionId, file)
-      const notice: Message = {
-        role: 'assistant',
-        content: `Document uploaded: ${result.message}`,
-        timestamp: new Date().toISOString(),
-      }
-      setMessages((prev) => [...prev, notice])
-    } catch (err: unknown) {
-      setError((err as Error).message)
-    } finally {
-      setUploadingFile(false)
-      if (fileInputRef.current) fileInputRef.current.value = ''
-    }
-  }
-
   const handleConfirmCheckpoint = async () => {
     if (!sessionId) return
     try {
@@ -353,10 +330,7 @@ export default function SessionChat() {
               workflowState={workflowState}
               onInputChange={setInput}
               onSend={handleSend}
-              onFileUpload={handleFileUpload}
               onViewCheckpoint={handleLoadCheckpoint}
-              fileInputRef={fileInputRef}
-              uploadingFile={uploadingFile}
               messagesEndRef={messagesEndRef}
               canShowCheckpoint={canShowCheckpoint}
             />
@@ -459,8 +433,8 @@ function SidebarBtn({ active, onClick, label, icon }: { active: boolean; onClick
 
 function ChatPanel({
   messages, input, sending, isGenerating, workflowState,
-  onInputChange, onSend, onFileUpload, onViewCheckpoint,
-  fileInputRef, uploadingFile, messagesEndRef, canShowCheckpoint,
+  onInputChange, onSend, onViewCheckpoint,
+  messagesEndRef, canShowCheckpoint,
 }: {
   messages: Message[]
   input: string
@@ -469,10 +443,7 @@ function ChatPanel({
   workflowState: string
   onInputChange: (v: string) => void
   onSend: () => void
-  onFileUpload: (e: React.ChangeEvent<HTMLInputElement>) => void
   onViewCheckpoint: () => void
-  fileInputRef: React.RefObject<HTMLInputElement>
-  uploadingFile: boolean
   messagesEndRef: React.RefObject<HTMLDivElement>
   canShowCheckpoint: boolean
 }) {
@@ -509,18 +480,6 @@ function ChatPanel({
 
       {/* Input area */}
       <div style={styles.inputArea}>
-        <label htmlFor="file-upload" style={styles.fileBtn} title="Upload document">
-          {uploadingFile ? '⏳' : '📎'}
-          <input
-            id="file-upload"
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.docx,.doc,.txt,.md,.csv"
-            onChange={onFileUpload}
-            style={{ display: 'none' }}
-            aria-label="Upload document"
-          />
-        </label>
         <textarea
           value={input}
           onChange={(e) => onInputChange(e.target.value)}
@@ -1104,7 +1063,6 @@ const styles: Record<string, React.CSSProperties> = {
     borderTop: '1px solid var(--color-border)', background: 'var(--color-surface)',
     alignItems: 'flex-end',
   },
-  fileBtn: { fontSize: '1.3rem', cursor: 'pointer', padding: '0.3rem', lineHeight: 1 },
   textarea: { flex: 1, resize: 'none', fontSize: '0.875rem', padding: '0.5rem 0.75rem', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', fontFamily: 'inherit' },
   sendBtn: { background: 'var(--color-accent)', color: '#fff', padding: '0.5rem 1rem', borderRadius: 'var(--radius)', alignSelf: 'flex-end', flexShrink: 0, border: 'none' },
 

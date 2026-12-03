@@ -158,3 +158,168 @@ def test_evidence_summary():
     summary = InterviewStateManager.evidence_summary(data)
     assert summary["project_name"] == "verified"
     assert summary["client_name"] == "unverified"
+
+
+@pytest.mark.asyncio
+async def test_interview_engine_blocks_phase_leak_in_question():
+    """Verify _generate_question intercepts Phase 2/3 draft leaks and returns a single question."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.interview_engine import InterviewEngine
+
+    engine = InterviewEngine()
+    data = default_project_data()
+    leaked_draft = (
+        "# Custom Logistics Software | Jaarvis Case Study\n\n"
+        "## Executive Summary\n\nFake draft leaked in interview."
+    )
+    with patch(
+        "app.services.interview_engine.chat_completion",
+        new_callable=AsyncMock,
+        return_value=leaked_draft,
+    ):
+        reply = await engine._generate_question(
+            next_topic="results_qualitative",
+            updated_fields=["results_quantitative"],
+            user_message="40% efficiency gain",
+            project_data=data,
+            conversation_history=[],
+        )
+
+    assert not reply.startswith("# ")
+    assert "## Executive Summary" not in reply
+    assert "qualitative" in reply.lower()
+
+
+@pytest.mark.asyncio
+async def test_interview_stays_interviewing_while_optional_topics_remain():
+    """Verify workflow_state does not flip to checkpoint_ready while still asking optional topics."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.interview_engine import InterviewEngine
+
+    engine = InterviewEngine()
+    data = default_project_data()
+    progress = default_interview_progress()
+    mandatory = [t for t in INTERVIEW_TOPICS if t not in OPTIONAL_TOPICS]
+    for topic in mandatory:
+        if topic != "results_qualitative":
+            InterviewStateManager.set_field(data, topic, f"val for {topic}")
+            InterviewStateManager.mark_topic(progress, topic, TopicState.COMPLETED)
+
+    InterviewStateManager.mark_topic(progress, "results_qualitative", TopicState.ASKED)
+
+    with (
+        patch(
+            "app.services.interview_engine.extract_information",
+            new_callable=AsyncMock,
+            return_value={"results_qualitative": "Faster dispatch across teams"},
+        ),
+        patch(
+            "app.services.interview_engine.chat_completion",
+            new_callable=AsyncMock,
+            return_value="Did Jaarvis provide any upfront discovery advice?",
+        ),
+    ):
+        out = await engine.process_message(
+            user_message="Faster dispatch across teams",
+            project_data=data,
+            interview_progress=progress,
+            conversation_history=[],
+            last_question="Could you share qualitative improvements?",
+            last_topic="results_qualitative",
+            workflow_state="interviewing",
+        )
+
+    assert out["last_topic"] == "discovery_advice"
+    assert out["new_workflow_state"] == "interviewing"
+
+
+@pytest.mark.asyncio
+async def test_interview_does_not_deadlock_on_results_qualitative_when_quantitative_present():
+    """Reproduce session 1714f653 scenario: results_qualitative was asked while quantitative is set,
+    then user answers 'yes' to a proceed prompt or skips — should advance cleanly to checkpoint_ready."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.interview_engine import InterviewEngine
+
+    engine = InterviewEngine()
+    data = default_project_data()
+    progress = default_interview_progress()
+    for topic in INTERVIEW_TOPICS:
+        if topic == "results_qualitative":
+            InterviewStateManager.mark_topic(progress, topic, TopicState.ASKED)
+        elif topic in OPTIONAL_TOPICS:
+            InterviewStateManager.mark_topic(progress, topic, TopicState.DECLINED)
+        else:
+            InterviewStateManager.set_field(data, topic, f"val for {topic}")
+            InterviewStateManager.mark_topic(progress, topic, TopicState.COMPLETED)
+
+    with (
+        patch(
+            "app.services.interview_engine.extract_information",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "app.services.interview_engine.chat_completion",
+            new_callable=AsyncMock,
+            return_value="Shall I prepare the evidence checkpoint for your review?",
+        ),
+    ):
+        out = await engine.process_message(
+            user_message="yes",
+            project_data=data,
+            interview_progress=progress,
+            conversation_history=[],
+            last_question="Would you like me to proceed with generating the full draft?",
+            last_topic="results_qualitative",
+            workflow_state="interviewing",
+        )
+
+    assert out["new_workflow_state"] == "checkpoint_ready"
+    assert out["last_topic"] is None
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_transition_and_chat_completion_end_with_user_turn():
+    """Verify _generate_checkpoint_transition_message and _ensure_trailing_user_turn always end with a 'user' message."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.interview_engine import InterviewEngine
+    from app.services.llm_client import _ensure_trailing_user_turn
+
+    engine = InterviewEngine()
+    history_ending_with_assistant = [
+        {"role": "user", "content": "Answer"},
+        {"role": "assistant", "content": "Previous question?"},
+    ]
+
+    with patch(
+        "app.services.interview_engine.chat_completion",
+        new_callable=AsyncMock,
+        return_value="Shall I prepare the evidence checkpoint for your review?",
+    ) as mock_cc:
+        await engine._generate_checkpoint_transition_message(
+            project_data={},
+            conversation_history=history_ending_with_assistant,
+            user_message="No other materials.",
+        )
+        sent_msgs = mock_cc.call_args.kwargs["messages"]
+        assert sent_msgs[-1]["role"] == "user"
+        assert sent_msgs[-1]["content"] == "No other materials."
+
+    # Verify _ensure_trailing_user_turn handles both empty and assistant-ending lists
+    assert _ensure_trailing_user_turn([])[-1]["role"] == "user"
+    assert _ensure_trailing_user_turn(history_ending_with_assistant)[-1]["role"] == "user"
+    already_valid = [{"role": "user", "content": "Hello"}]
+    assert _ensure_trailing_user_turn(already_valid) == already_valid
+
+
+def test_supporting_materials_asks_for_additional_draft_content_not_uploads():
+    """Verify supporting_materials prompts for unasked additional draft content rather than diagrams/uploads."""
+    from app.services.interview_engine import TOPIC_INTENTS, _FALLBACK_QUESTIONS
+
+    intent = TOPIC_INTENTS["supporting_materials"].lower()
+    fallback = _FALLBACK_QUESTIONS["supporting_materials"].lower()
+    assert "do not ask for screenshots, diagrams, or document uploads" in intent
+    assert "additional" in intent
+    assert "additional content" in fallback
+    assert "upload" not in fallback
+    assert "diagrams" not in fallback

@@ -194,6 +194,14 @@ class InterviewStateManager:
             if not InterviewStateManager.is_topic_done(progress, topic):
                 # Also accept it if the data field has a non-None value
                 if project_data.get(topic) is None:
+                    # Do not deadlock on results_qualitative if quantitative outcomes
+                    # are already populated and results_qualitative was already asked.
+                    if (
+                        topic == "results_qualitative"
+                        and project_data.get("results_quantitative") is not None
+                        and InterviewStateManager.get_topic_state(progress, topic) != TopicState.NOT_STARTED.value
+                    ):
+                        continue
                     return False
         return True
 

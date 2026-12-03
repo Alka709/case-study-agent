@@ -37,6 +37,15 @@ SERVICE_LINKS: dict[str, str] = {
     "dedicated teams": "/our-services/dedicated-teams/",
 }
 
+_SERVICE_ANCHORS: dict[str, str] = {
+    "/our-services/custom-software-development/": "custom software development",
+    "/our-services/ai-solutions/": "AI solutions",
+    "/our-services/erp-crm/": "ERP and CRM systems",
+    "/our-services/it-consulting/": "IT consulting services",
+    "/our-services/it-managed-services/": "managed IT services",
+    "/our-services/dedicated-teams/": "dedicated engineering teams",
+}
+
 
 async def suggest_keywords(
     project_data: dict,
@@ -404,6 +413,16 @@ def generate_seo_metadata(
         if kws:
             primary_kw = kws[0]
 
+    raw_secondary = seo_config.get("secondary_keywords")
+    secondary_kws = _clean_keyword_list(raw_secondary) if raw_secondary else []
+    if not secondary_kws and project_data.get("seo_keywords"):
+        kws = _clean_keyword_list(project_data.get("seo_keywords"))
+        if primary_kw:
+            secondary_kws = [k for k in kws if k.lower() != primary_kw.lower()]
+        elif len(kws) > 1:
+            secondary_kws = kws[1:]
+    secondary_kws = secondary_kws[:6]
+
     client = _clean_str(project_data.get("client_name"))
     industry = _clean_str(project_data.get("client_industry"))
     project_name = _clean_str(project_data.get("project_name"))
@@ -437,6 +456,7 @@ def generate_seo_metadata(
         "meta_description": meta_desc,
         "url_slug": url_slug,
         "primary_keyword": primary_kw,
+        "secondary_keywords": secondary_kws,
         "h1": h1,
         "internal_links": internal_links,
         "canonical_url": f"https://jaarvis.com.au{url_slug}",
@@ -474,7 +494,7 @@ def apply_audit_recommendations(
 
 
 def _suggest_internal_links(project_data: dict) -> list[dict]:
-    """Suggest internal links based on the solution and tech stack."""
+    """Suggest up to 2 contextual internal links based on solution and tech stack."""
     text = " ".join([
         (project_data.get("solution_description") or ""),
         (project_data.get("tech_stack") or ""),
@@ -484,19 +504,22 @@ def _suggest_internal_links(project_data: dict) -> list[dict]:
     links = []
     seen_paths = set()
     for keyword, path in SERVICE_LINKS.items():
-        if keyword in text and path not in seen_paths:
-            links.append({"anchor": keyword.title(), "path": path, "url": f"https://jaarvis.com.au{path}"})
+        # Match whole words/phrases so 'ai' does not match inside 'detail' or 'email'
+        if re.search(r"\b" + re.escape(keyword) + r"\b", text) and path not in seen_paths:
+            anchor = _SERVICE_ANCHORS.get(path, keyword.title())
+            links.append({"anchor": anchor, "path": path, "url": f"https://jaarvis.com.au{path}"})
             seen_paths.add(path)
 
     # Always include at least one relevant service link
     if not links:
+        default_path = "/our-services/custom-software-development/"
         links.append({
-            "anchor": "Custom Software Development",
-            "path": "/our-services/custom-software-development/",
-            "url": "https://jaarvis.com.au/our-services/custom-software-development/",
+            "anchor": _SERVICE_ANCHORS[default_path],
+            "path": default_path,
+            "url": f"https://jaarvis.com.au{default_path}",
         })
 
-    return links[:4]  # Cap at 4 as per SEO guidelines
+    return links[:2]  # Keep internal linking focused (2 contextual links max)
 
 
 def _generate_schema(title: str, description: str, keyword: str) -> dict:

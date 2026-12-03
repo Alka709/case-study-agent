@@ -155,3 +155,26 @@ def test_meta_description_no_word_truncation_across_cases():
         assert ",." not in desc
         assert ".." not in desc
 
+
+def test_internal_links_natural_anchors_word_boundaries_and_cap():
+    """Internal links use clean anchors, avoid substring matches like 'email' -> 'ai', and cap at 2."""
+    non_ai_project = _make_project(
+        solution_description="Custom software platform handling email workflows and detail views.",
+        tech_stack="Python",
+    )
+    links = _suggest_internal_links(non_ai_project)
+    assert len(links) >= 1
+    assert len(links) <= 2
+    assert all(link["path"] != "/our-services/ai-solutions/" for link in links)
+    assert all(link["anchor"] == "custom software development" for link in links)
+
+    ai_erp_project = _make_project(
+        solution_description="Custom software with AI reporting and ERP integration.",
+        tech_stack="Custom software, AI, ERP",
+    )
+    links2 = _suggest_internal_links(ai_erp_project)
+    assert len(links2) == 2
+    anchors = [l["anchor"] for l in links2]
+    assert "Ai" not in anchors
+    assert "Erp" not in anchors
+

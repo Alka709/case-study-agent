@@ -17,33 +17,19 @@ Use Australian English throughout. Adhere to the formal, direct, and composed br
 
 ---
 
-## 2. At-a-Glance Sidebar
-
-| Dimension | Specification |
-|:---|:---|
-| **Client** | Named entity (e.g. "Bapcor", "Loona Labs") OR Anonymised descriptor (e.g. "Australian Property Developer", "National Logistics Provider") |
-| **Region** | Geographic market (e.g. Melbourne, Australia / UAE / Saudi Arabia) |
-| **Industry** | Specific commercial sector |
-| **Hero Services** | Custom Software / ERP & CRM / AI Solutions / Dedicated Teams |
-| **Tech Stack & Tools** | Specific technologies used (e.g. Python, Odoo, SAP Commerce Cloud, AWS, PostgreSQL) |
-| **Engagement Model** | Discovery to Delivery / Dedicated Engineering Team / System Modernisation |
-| **Timeline** | Scoped duration (e.g. 2-week discovery, 8-week MVP delivery) |
+## 2. Executive Summary
+A concise 2–3 sentence overview placed immediately after the H1 heading, stating the client's original bottleneck, the specific solution Jaarvis engineered, and the verifiable business outcome.
 
 ---
 
-## 3. Executive Summary
-A concise 2–3 sentence overview stating the client's original bottleneck, the specific solution Jaarvis engineered, and the verifiable business outcome.
-
----
-
-## 4. The Challenge (The Problem Before Jaarvis)
+## 3. The Challenge (The Problem Before Jaarvis)
 - Describe the concrete operational friction, manual workaround, legacy constraint, or growth ceiling the client faced.
 - State the commercial risk or cost of leaving the problem unsolved.
 - Avoid vague statements like "they needed digital transformation"; detail the exact workflow that was failing.
 
 ---
 
-## 5. The Honest Advice (CONDITIONAL SECTION)
+## 4. The Honest Advice (CONDITIONAL SECTION)
 > **Inclusion Rule**: Include this section **ONLY** if the project interview surfaced actual upfront advice, trade-off evaluations, or vendor-neutral counsel. If no specific advice story exists, **omit this section entirely**—do not fabricate advice.
 
 ### Callout Box: What We Told Them Straight Before Building
@@ -53,7 +39,7 @@ A concise 2–3 sentence overview stating the client's original bottleneck, the 
 
 ---
 
-## 6. The Solution & Delivery
+## 5. The Solution & Delivery
 - Detail what was actually designed, built, and deployed.
 - Outline the technical architecture without enterprise jargon:
   - System components and integrations (e.g. connecting CRM to finance).
@@ -62,7 +48,7 @@ A concise 2–3 sentence overview stating the client's original bottleneck, the 
 
 ---
 
-## 7. Results & Verifiable Impact
+## 6. Results & Verifiable Impact
 Present outcomes using concrete metrics and real operational deltas.
 
 ### Results Grid / Highlights
@@ -77,17 +63,33 @@ Present outcomes using concrete metrics and real operational deltas.
 
 ---
 
-## 8. Client Perspective (Testimonial or Verification Status)
-- If an approved client quote is available:
+## 7. Client Perspective (CONDITIONAL SECTION)
+- **If an approved client quote is available**:
   > *"Exact approved quote from the client."*
   > — **[Client Name], [Client Title], [Company Name]**
-- If no quote is provided:
+- **If a quote is explicitly marked pending approval**:
   > *Status: Client quote pending review [CONFIRM with client].*
+- **If no client quote was provided or the topic was declined**:
+  Omit this section entirely — do not fabricate a quote or add an unrequested `[CONFIRM]` placeholder.
 
 ---
 
-## 9. Next Steps CTA
+## 8. Next Steps CTA
 A direct, calm, and pressure-free call to action:
 > **Have a similar problem to solve?**
 > Talk to us about what you want to achieve. We will tell you plainly what we would do—then build it.
 > [Schedule a Consultation](https://jaarvis.com.au/contact/)
+
+---
+
+## 9. At-a-Glance Sidebar (Placed After Next Steps CTA)
+
+| Dimension | Specification |
+|:---|:---|
+| **Client** | Named entity (e.g. "Bapcor", "Loona Labs") OR Anonymised descriptor (e.g. "Australian Property Developer", "National Logistics Provider") |
+| **Region** | Geographic market (e.g. Melbourne, Australia / UAE / Saudi Arabia) |
+| **Industry** | Specific commercial sector |
+| **Hero Services** | Custom Software / ERP & CRM / AI Solutions / Dedicated Teams |
+| **Tech Stack & Tools** | Specific technologies used (e.g. Python, Odoo, SAP Commerce Cloud, AWS, PostgreSQL) |
+| **Engagement Model** | Discovery to Delivery / Dedicated Engineering Team / System Modernisation |
+| **Timeline** | Scoped duration (e.g. 2-week discovery, 8-week MVP delivery) |

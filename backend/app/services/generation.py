@@ -117,6 +117,9 @@ async def revise_case_study(
             if k not in seo_metadata:
                 seo_metadata[k] = v
 
+    sec_kws_list = seo_metadata.get("secondary_keywords") or []
+    sec_kw_str = ", ".join(sec_kws_list) if sec_kws_list else "none"
+
     system_suffix = f"""
 You are revising an existing Jaarvis Technologies case study draft.
 Apply ONLY the specific revision instructions provided.
@@ -125,6 +128,7 @@ Maintain all Jaarvis brand voice rules and Australian English.
 STRICT EVIDENCE GROUNDING: Do not fabricate new information, implementation steps, architecture components, or numerical metrics.
 
 Current SEO target keyword: {seo_metadata.get('primary_keyword', 'not set')}
+Current secondary keywords: {sec_kw_str}
 
 Revision instructions from reviewer: {revision_instructions}
 
@@ -191,15 +195,13 @@ def _clean_confirmed_markers(content: str, project_data: dict) -> str:
     )
 
     if not has_unverified_populated:
-        has_testimonial = (
-            project_data.get("client_feedback") is not None
-            and project_data.get("client_feedback") not in {"__declined__", "none", "n/a"}
-        )
-        if has_testimonial:
-            # All fields confirmed; strip all [CONFIRM] tags
+        raw_feedback = project_data.get("client_feedback")
+        is_quote_pending = isinstance(raw_feedback, str) and "pending" in raw_feedback.lower()
+        if not is_quote_pending:
+            # All fields confirmed and no pending quote marker needed; strip all [CONFIRM] tags
             content = re.sub(r"\s*\[CONFIRM[^\]]*\]", "", content)
         else:
-            # Testimonial was never provided; keep 'pending review [CONFIRM with client]' only
+            # Quote explicitly marked pending; keep '[CONFIRM with client]' only
             def _keep_pending_quote(match: re.Match) -> str:
                 txt = match.group(0)
                 if "with client" in txt.lower():
@@ -267,15 +269,33 @@ def _build_generation_prompt(
         else "OMIT the 'Honest Advice' section — no discovery advice was provided."
     )
 
+    raw_feedback = project_data.get("client_feedback")
+    is_quote_pending = isinstance(raw_feedback, str) and "pending" in raw_feedback.lower()
     has_testimonial = (
-        project_data.get("client_feedback") is not None
-        and project_data.get("client_feedback") not in {"__declined__", "none", "n/a"}
+        raw_feedback is not None
+        and not is_quote_pending
+        and str(raw_feedback).strip().lower() not in {"__declined__", "none", "n/a", "no", "not provided", "not available"}
     )
 
-    testimonial_instruction = (
-        "INCLUDE the client testimonial/quote from the data."
-        if has_testimonial
-        else "OMIT the client testimonial section. Use: 'Client quote pending review [CONFIRM with client].'"
+    if has_testimonial:
+        testimonial_instruction = "INCLUDE the client testimonial/quote from the data."
+    elif is_quote_pending:
+        testimonial_instruction = "OMIT any fabricated quote. Include: 'Client quote pending review [CONFIRM with client].'"
+    else:
+        testimonial_instruction = (
+            "OMIT the Client Perspective / testimonial section entirely — no client quote was provided. "
+            "Do NOT invent a quote and do NOT insert a '[CONFIRM with client]' placeholder."
+        )
+
+    has_consequences = (
+        project_data.get("operational_consequences") is not None
+        and str(project_data.get("operational_consequences")).strip().lower() not in {"__declined__", "none", "n/a", "no"}
+    )
+
+    consequences_instruction = (
+        "INCLUDE the stated operational/commercial consequences in The Challenge."
+        if has_consequences
+        else "OMIT any speculative commercial or growth consequences in The Challenge — operational consequences were not provided."
     )
 
     has_quantitative_results = (
@@ -299,6 +319,26 @@ Map the collected project data accurately into the sections and structure reques
         else "Follow the Jaarvis case study template exactly."
     )
 
+    primary_kw = (seo_metadata.get("primary_keyword") or "").strip()
+    primary_kw_instruction = (
+        f"- Primary keyword '{primary_kw}' placement and frequency:\n"
+        f"  - Include '{primary_kw}' naturally in the single top-level # H1 heading.\n"
+        f"  - Include '{primary_kw}' in the very first narrative sentence of the Executive Summary (before any table or callout).\n"
+        f"  - Include '{primary_kw}' in at least one ## H2 subheading where natural (e.g. '## The Solution: ...').\n"
+        f"  - Target 3–4 total natural occurrences across the narrative body (never repeat mechanically or engage in keyword stuffing)."
+        if primary_kw
+        else ""
+    )
+
+    sec_kws = seo_metadata.get("secondary_keywords") or []
+    sec_kw_display = ", ".join(sec_kws) if sec_kws else "none specified"
+    sec_kw_instruction = (
+        f"- Secondary keywords: {sec_kw_display}\n"
+        f"  - Naturally incorporate 2–3 of these secondary keywords into relevant Challenge, Solution, or Architecture sections ONLY where factually supported by Project Data (never force unrelated keywords or fabricate capabilities)."
+        if sec_kws
+        else ""
+    )
+
     return f"""
 You are generating a complete, publication-ready case study for Jaarvis Technologies.
 {template_instruction}
@@ -308,6 +348,7 @@ You are generating a complete, publication-ready case study for Jaarvis Technolo
 
 ## SEO Configuration
 - Primary keyword: {seo_metadata.get('primary_keyword', 'not specified')}
+- Secondary keywords: {sec_kw_display}
 - Title tag: {seo_metadata.get('title_tag', '')}
 - Meta description: {seo_metadata.get('meta_description', '')}
 - URL slug: {seo_metadata.get('url_slug', '')}
@@ -315,6 +356,7 @@ You are generating a complete, publication-ready case study for Jaarvis Technolo
 
 ## Section Instructions
 {discovery_instruction}
+{consequences_instruction}
 {testimonial_instruction}
 {results_instruction}
 
@@ -322,30 +364,31 @@ You are generating a complete, publication-ready case study for Jaarvis Technolo
 - STRICT EVIDENCE GROUNDING: Only present explicitly provided or verified information from Project Data as facts.
 - DO NOT INVENT implementation steps, architecture components, integrations, training methodologies, or client workflows.
   - Do NOT invent specific unstated steps (e.g. 'top 20 queries analysis', 'shadow mode deployment', 'model training on historical data', 'centralised management dashboard', or specific unmentioned databases).
+  - NEVER invent unmentioned data or metric categories (such as 'inventory data' or 'financial metrics'), delivery methodologies, or team framing (such as 'single accountable team' or 'from initial discovery through to production') unless explicitly stated in Project Data.
   - Only mention the specific technologies and tools explicitly listed in Tech Stack and Solution Description.
   - If detailed technical steps or sub-features were not provided, keep the Solution description concise and factual. Do NOT pad length by inventing deliverables.
 - NEVER convert qualitative outcomes into quantitative claims. If the user stated 'faster response times' or 'reduced manual effort', keep it qualitative. Do NOT convert it to 'reduced response times from hours to minutes' or invent percentage drops.
 - Where information is missing or unstated, omit the claim or use appropriate placeholders.
 - Use Australian English throughout.
 - Brand voice: formal, composed, direct, plain-spoken. No buzzwords.
-- Avoid: cutting-edge, seamless, revolutionary, game-changing, robust, one-stop shop.
+- Avoid: cutting-edge, seamless, seamlessly, revolutionary, game-changing, robust, one-stop shop.
 - Use numerals for statistics.
 - All facts provided in Project Data without a [CONFIRM] tag have been verified and confirmed by the user. Do NOT add [CONFIRM] tags to verified facts, numbers, statistics, or client details.
-- Only tag a claim with [CONFIRM] if it explicitly has [CONFIRM] in the Project Data above, or if a client testimonial was omitted/pending review.
-- Include the primary keyword '{seo_metadata.get('primary_keyword', '')}' in:
-  - The H1 heading
-  - The first 100 words
-  - At least one H2 subheading
+- Only tag a claim with [CONFIRM] if it explicitly has [CONFIRM] in the Project Data above (or if client feedback is explicitly marked pending review).
+{primary_kw_instruction}
+{sec_kw_instruction}
+- Use primary and secondary keywords naturally in plain prose — NEVER bold keywords (**...**) just to highlight them.
+- Embed internal links naturally inside narrative sentences (such as in The Solution & Delivery) — NEVER place links inside parentheses like '(utilising [ERP](...))' and NEVER place links inside the ## At-a-Glance table.
 - Word count: 600–1,200 words. Quality and absolute factual fidelity take strict precedence over length. Do not invent facts to inflate word count.
 - Use Markdown formatting with # H1, ## H2, ### H3.
 - Include a Next Steps CTA at the end.
 - Do NOT fabricate testimonials, metrics, ROI figures, timelines, architecture details, or client names.
 
 ## Output Format
-Generate the full case study using Markdown headings and body text, starting with the H1 heading.
+Generate the full case study using Markdown headings and body text, starting directly with the # H1 heading followed immediately by ## Executive Summary.
 Do NOT wrap your response in a code block or any ``` fencing — output the Markdown directly.
 Do not include the SEO metadata block in the main content — that is separate.
-{"After the case study, add a section ## At-a-Glance with a Markdown table using the sidebar dimensions." if not custom_template else ""}
+{"Place ## At-a-Glance as a Markdown table at the end after ## Next Steps using the sidebar dimensions. Use the exact Client descriptor from Project Data, and ONLY include Engagement Model or Timeline rows if explicitly stated in Project Data (otherwise omit those rows or write 'Not specified' — never invent values)." if not custom_template else ""}
 """
 
 

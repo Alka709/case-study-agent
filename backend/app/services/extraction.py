@@ -74,7 +74,7 @@ Fields:
 - results_quantitative: string — measurable outcomes with numbers
 - results_qualitative: string — qualitative improvements or outcomes
 - client_feedback: string — testimonial, quote or feedback from the client
-- supporting_materials: string — documents, diagrams, screenshots mentioned
+- supporting_materials: string — any additional project context, details, or content the user wants added to the draft that was not covered by other fields (preserve any 'illustrative' or 'not verified' caveats verbatim)
 - seo_keywords: string — target SEO keywords mentioned
 """
 

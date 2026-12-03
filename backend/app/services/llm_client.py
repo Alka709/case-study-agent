@@ -77,6 +77,13 @@ def get_skill_bundle() -> SkillBundle:
     return _skill_bundle
 
 
+def _ensure_trailing_user_turn(messages: list[dict]) -> list[dict]:
+    """Ensure non-system messages are non-empty and end with a 'user' turn (required by Gemini)."""
+    if not messages or messages[-1].get("role") != "user":
+        return list(messages) + [{"role": "user", "content": "Please proceed."}]
+    return list(messages)
+
+
 async def chat_completion(
     messages: list[dict],
     system_suffix: str = "",
@@ -99,9 +106,8 @@ async def chat_completion(
     system_prompt = f"{base_system}\n\n---\n\n{system_suffix}" if system_suffix else base_system
 
     # Gemini's OpenAI-compatible endpoint maps system messages to system_instruction
-    # and requires at least one non-system (user/assistant) message in 'contents'.
-    if not messages:
-        messages = [{"role": "user", "content": "Begin."}]
+    # and requires at least one non-system message ending with a 'user' turn.
+    messages = _ensure_trailing_user_turn(messages)
 
     full_messages = [{"role": "system", "content": system_prompt}] + messages
 

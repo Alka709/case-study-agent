@@ -193,3 +193,64 @@ async def test_generate_removes_confirm_markers_for_user_confirmed_fields():
     # All [CONFIRM] tags should have been stripped
     assert "[CONFIRM]" not in result["content"]
     assert len(result["validation"]["unconfirmed_claims"]) == 0
+
+
+async def test_generation_prompt_includes_secondary_keywords_placement_and_testimonial_rules():
+    """Verify #1, #4, #5, #6 prompt rules without modifying other behavior."""
+    from app.services.checkpoint import confirm_all_populated_fields
+    from app.services.generation import _build_generation_prompt, generate_case_study
+    from app.services.seo.seo_service import generate_seo_metadata
+
+    project = _make_full_project()
+    project["client_feedback"] = "__declined__"
+    confirm_all_populated_fields(project)
+
+    seo_cfg = {
+        "primary_keyword": "custom logistics software",
+        "secondary_keywords": ["warehouse automation", "dispatch software"],
+    }
+    seo_meta = generate_seo_metadata(project, seo_cfg)
+    assert seo_meta["secondary_keywords"] == ["warehouse automation", "dispatch software"]
+
+    prompt = _build_generation_prompt(project, seo_meta)
+    # #1 Secondary keywords passed
+    assert "warehouse automation, dispatch software" in prompt
+    # #4 Keyword placement & frequency guidance
+    assert "3–4 total natural occurrences" in prompt
+    assert "very first narrative sentence of the Executive Summary" in prompt
+    # #5 Declined testimonial must omit placeholder instead of forcing [CONFIRM with client]
+    assert "OMIT the Client Perspective / testimonial section entirely" in prompt
+    # #6 At-a-Glance placement aligned at end after Next Steps
+    assert "starting directly with the # H1 heading followed immediately by ## Executive Summary" in prompt
+    assert "at the end after ## Next Steps" in prompt
+
+    # Pending testimonial explicitly preserves [CONFIRM with client] instruction
+    project_pending = _make_full_project()
+    project_pending["client_feedback"] = "Quote is pending client sign-off"
+    prompt_pending = _build_generation_prompt(project_pending, seo_meta)
+    assert "[CONFIRM with client]" in prompt_pending
+
+    # Also ensure stray [CONFIRM with client] is cleaned when confirmed & declined
+    draft_with_stray = MOCK_DRAFT + "\n\nClient quote pending review [CONFIRM with client]."
+    with patch(
+        "app.services.generation.chat_completion",
+        new_callable=AsyncMock,
+        return_value=draft_with_stray,
+    ):
+        res = await generate_case_study(project, seo_cfg, [])
+    assert "[CONFIRM with client]" not in res["content"]
+
+
+async def test_generation_prompt_enforces_omitted_consequences_plain_keywords_and_at_a_glance_fidelity():
+    """Verify prompt guards against invented consequences, bolded keywords, and guessed At-a-Glance fields."""
+    from app.services.generation import _build_generation_prompt
+    from app.services.seo.seo_service import generate_seo_metadata
+
+    project = _make_full_project()
+    project["operational_consequences"] = None
+    seo_meta = generate_seo_metadata(project, {"primary_keyword": "custom logistics software"})
+    prompt = _build_generation_prompt(project, seo_meta)
+
+    assert "OMIT any speculative commercial or growth consequences" in prompt
+    assert "NEVER bold keywords (**...**) just to highlight them" in prompt
+    assert "ONLY include Engagement Model or Timeline rows if explicitly stated" in prompt

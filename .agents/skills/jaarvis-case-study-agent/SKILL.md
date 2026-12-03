@@ -85,14 +85,14 @@ When the user confirms, generate the complete package:
    - Target keyword & URL slug suggestion (`/case-study/[slug]/`).
 2. **Full Case Study Narrative**:
    - Structured according to `references/case-study-template.md`.
-   - At-a-Glance Sidebar.
-   - Executive Summary.
+   - Executive Summary (immediately below the H1 heading).
    - The Challenge.
    - **The Honest Advice** (Included *only* if supported by real interview data; omitted otherwise).
    - The Solution & Delivery.
    - Verified Results & Impact Grid (unverified items tagged `[CONFIRM]`).
-   - Client Perspective / Quote (or `[CONFIRM with client]`).
+   - Client Perspective / Quote (Included if provided or explicitly pending `[CONFIRM with client]`; omitted if not provided).
    - Next Steps CTA.
+   - At-a-Glance Sidebar (Markdown table after Next Steps CTA).
 3. **SEO Audit & Internal Linking Recommendations**:
    - Links to relevant Jaarvis hero services (`/our-services/custom-software-development/`, `/our-services/ai-solutions/`, etc.).
    - JSON-LD Structured Data snippet (`TechArticle`).
