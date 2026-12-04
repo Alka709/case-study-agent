@@ -201,7 +201,8 @@ class InterviewEngine:
                         interview_progress, last_topic, TopicState.DECLINED
                     )
 
-        # Check if user explicitly asked to generate or proceed to checkpoint
+        # Proceed to checkpoint via semantic extraction (_proceed_to_checkpoint)
+        # or an explicit affirmative/command signal.
         user_lower = user_message.lower().strip()
         user_clean = user_lower.rstrip(".,!?")
         last_q_lower = (last_question or "").lower()
@@ -213,20 +214,30 @@ class InterviewEngine:
         )
         affirmative_reply = user_clean in {"yes", "yes please", "proceed", "go ahead", "sure", "ok", "okay", "confirm"}
 
-        force_proceed = any(
-            phrase in user_lower for phrase in {
-                "proceed with generating", "generate draft", "generate case study",
-                "ready for checkpoint", "show checkpoint", "prepare checkpoint",
-                "create draft", "generate the draft", "generate the case study",
-                "skip to checkpoint", "go to checkpoint", "move to checkpoint",
-                "proceed to checkpoint",
-            }
-        ) or (asked_to_proceed and affirmative_reply)
+        force_proceed = (
+            bool(updates.get("_proceed_to_checkpoint") is True)
+            or (asked_to_proceed and affirmative_reply)
+            or any(
+                phrase in user_lower for phrase in {
+                    "proceed with generating", "generate draft", "generate case study",
+                    "ready for checkpoint", "show checkpoint", "prepare checkpoint",
+                    "create draft", "generate the draft", "generate the case study",
+                    "skip to checkpoint", "go to checkpoint", "move to checkpoint",
+                    "proceed to checkpoint",
+                }
+            )
+        )
         if force_proceed:
-            # Mark any currently 'asked' topic as declined if unpopulated
+            # Mark asked topics declined; if core challenge+solution already exist,
+            # also mark remaining unasked topics declined so checkpoint is ready to confirm.
+            has_core_story = bool(
+                project_data.get("business_challenge") and project_data.get("solution_description")
+            )
             for t in INTERVIEW_TOPICS:
-                if project_data.get(t) is None and InterviewStateManager.get_topic_state(interview_progress, t) == TopicState.ASKED.value:
-                    InterviewStateManager.mark_topic(interview_progress, t, TopicState.DECLINED)
+                if project_data.get(t) is None:
+                    state = InterviewStateManager.get_topic_state(interview_progress, t)
+                    if state == TopicState.ASKED.value or (has_core_story and state == TopicState.NOT_STARTED.value):
+                        InterviewStateManager.mark_topic(interview_progress, t, TopicState.DECLINED)
 
         # 3. Determine next topic & whether we are ready to proceed to checkpoint
         ready = InterviewStateManager.required_topics_complete(project_data, interview_progress)
@@ -315,6 +326,7 @@ You are conducting Phase 1 (Socratic Interview) to gather information for a Jaar
 
 ROLE BOUNDARY:
 - Your ONLY task in this reply is to ask EXACTLY ONE plain-prose question strictly about the assigned Next topic ({next_topic}).
+- NEVER tell the user that all information is collected, ask "shall we proceed with what we have", or instruct them to click a UI button — the backend advances to the Checkpoint automatically once topics complete.
 - Evidence Checkpoints, project overviews/recaps, and case study drafts are generated separately by the workflow UI after the interview completes — NEVER generate them, or any Markdown headings (# / ## / ### / ####), bulleted summaries, tables, approval prompts, JSON-LD, or visual briefs, in your conversational reply.
 - Use the Jaarvis brand voice — formal, plain-spoken, composed, no buzzwords. Use Australian English and never fabricate information.
 

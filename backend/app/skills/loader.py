@@ -49,9 +49,16 @@ class SkillBundle:
                 ("# BRAND VOICE GUIDE", self.brand_voice),
             ]
         elif mode == "draft":
+            # Strip other clients' proof-point examples (Level 3/4) from brand_messaging
+            # so they cannot contaminate a new client's case study draft.
+            messaging = self.brand_messaging or ""
+            if "**Level 3: Key messages**" in messaging and "## 05 Audience-specific messaging" in messaging:
+                before_proof = messaging.split("**Level 3: Key messages**", 1)[0].rstrip()
+                after_proof = "## 05 Audience-specific messaging" + messaging.split("## 05 Audience-specific messaging", 1)[1]
+                messaging = f"{before_proof}\n\n{after_proof}"
             sections = [
                 ("# BRAND CONTEXT", self.brand_context),
-                ("# BRAND MESSAGING", self.brand_messaging),
+                ("# BRAND MESSAGING", messaging),
                 ("# BRAND VOICE GUIDE", self.brand_voice),
                 ("# CASE STUDY TEMPLATE", self.case_study_template),
             ]

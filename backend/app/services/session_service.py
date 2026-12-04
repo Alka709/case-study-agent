@@ -266,13 +266,16 @@ class SessionService:
             reply = format_checkpoint_for_display(session.checkpoint)
             return {"reply": reply}
 
-        # Check if user asks for revisions, improvements, or regeneration
+        # Check if user asks for revisions, improvements, additions, or edits
         has_revision_intent = any(
             word in lower
             for word in {
                 "revise", "change", "update", "edit", "fix", "modify",
                 "improve", "regenerate", "re-generate", "redraft", "re-draft",
-                "seo", "recommendation", "suggestion",
+                "seo", "recommendation", "suggestion", "add", "remove", "delete",
+                "shorten", "expand", "rewrite", "trim", "replace", "make",
+                "include", "omit", "clarify", "correct", "mention", "state",
+                "focus",
             }
         )
 
@@ -298,8 +301,8 @@ class SessionService:
                 )
                 return await self._handle_revision(session, instructions)
 
-            # If user provided concrete instructions (> 4 words)
-            if len(user_message.strip().split()) > 4:
+            # Apply any concrete directive (2+ words) directly instead of deferring
+            if len(user_message.strip().split()) >= 2:
                 return await self._handle_revision(session, user_message)
 
             session.workflow_state = WorkflowState.REVISION.value
@@ -317,9 +320,9 @@ class SessionService:
             )
             return {"reply": reply, "workflow_state": session.workflow_state}
         else:
-            # If the user supplied substantial feedback without explicitly saying "revise",
-            # treat it as a revision request!
-            if len(user_message.strip().split()) > 8:
+            # Treat declarative feedback (4+ words, not a plain confirmation) as a revision request
+            clean_msg = lower.rstrip(".,!?")
+            if clean_msg not in CONFIRMATION_SIGNALS and len(user_message.strip().split()) >= 4:
                 return await self._handle_revision(session, user_message)
 
             reply = (
@@ -329,17 +332,65 @@ class SessionService:
             )
             return {"reply": reply, "workflow_state": session.workflow_state}
 
-    async def _handle_revision(
-        self, session: CaseStudySession, user_message: str
+    async def apply_revision(
+        self,
+        session: CaseStudySession,
+        revision_instructions: str,
+        *,
+        extract_facts: bool = True,
+        save_history: bool = True,
+        history_action: str = "revised",
+        recommendations_addressed: Optional[list[str]] = None,
+        user_instructions: Optional[str] = None,
+        commit: bool = False,
+        revise_fn: Any = None,
     ) -> dict:
+        """Unified revision pipeline: sync project_data + checkpoint -> revise draft -> record history."""
         if not session.draft:
-            reply = "No draft found to revise. Let me regenerate the case study."
-            return {"reply": reply, "workflow_state": session.workflow_state}
+            return {"draft": None, "updated_fields": [], "workflow_state": session.workflow_state}
 
-        current_content = session.draft.get("content", "")
-        revised = await revise_case_study(
-            current_content=current_content,
-            revision_instructions=user_message,
+        if save_history:
+            history = list(session.draft_history or [])
+            entry: dict[str, Any] = {
+                "version": len(history) + 1,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "draft": session.draft,
+                "traditional_seo_assessment": session.traditional_seo_assessment,
+                "action": history_action,
+            }
+            if recommendations_addressed is not None:
+                entry["recommendations_addressed"] = recommendations_addressed
+            if user_instructions is not None:
+                entry["user_instructions"] = user_instructions
+            history.append(entry)
+            session.draft_history = history
+            flag_modified(session, "draft_history")
+
+        updated_fields: list[str] = []
+        correction_text = (user_instructions if user_instructions is not None else revision_instructions).strip()
+        if extract_facts and correction_text and session.project_data is not None:
+            pd, ip, updated_fields = await apply_corrections(
+                correction_message=correction_text,
+                checkpoint=session.checkpoint or {},
+                project_data=session.project_data,
+                interview_progress=session.interview_progress or default_interview_progress(),
+                seo_config=session.seo_config,
+            )
+            if updated_fields:
+                session.project_data = pd
+                session.interview_progress = ip
+                flag_modified(session, "project_data")
+                flag_modified(session, "interview_progress")
+                if session.seo_config:
+                    flag_modified(session, "seo_config")
+                was_confirmed = bool(session.checkpoint_confirmed)
+                await self._generate_and_attach_checkpoint(session)
+                session.checkpoint_confirmed = was_confirmed
+
+        rev_callable = revise_fn or revise_case_study
+        revised = await rev_callable(
+            current_content=session.draft.get("content", ""),
+            revision_instructions=revision_instructions,
             project_data=session.project_data,
             seo_config=session.seo_config or {},
             existing_metadata=session.draft.get("seo_metadata"),
@@ -351,14 +402,41 @@ class SessionService:
         flag_modified(session, "draft")
         flag_modified(session, "traditional_seo_assessment")
 
-        reply = (
-            "I've applied your revisions. The updated draft is ready for review.\n\n"
-            + _summarise_validation(revised.get("validation", {}))
+        if commit:
+            await self.db.commit()
+
+        return {
+            "draft": revised,
+            "updated_fields": updated_fields,
+            "workflow_state": session.workflow_state,
+            "draft_history_count": len(session.draft_history or []),
+        }
+
+    async def _handle_revision(
+        self, session: CaseStudySession, user_message: str
+    ) -> dict:
+        if not session.draft:
+            reply = "No draft found to revise. Let me regenerate the case study."
+            return {"reply": reply, "workflow_state": session.workflow_state}
+
+        res = await self.apply_revision(session, user_message, commit=False)
+        revised = res["draft"]
+        updated_fields = res["updated_fields"]
+
+        sync_note = (
+            f"Updated project details ({', '.join(updated_fields)}) and applied your revisions."
+            if updated_fields
+            else "I've applied your revisions."
         )
+        validation_summary = _summarise_validation(revised.get("validation", {}))
+        reply = f"{sync_note} The updated draft is ready for review."
+        if validation_summary:
+            reply += f"\n\n{validation_summary}"
         return {
             "reply": reply,
             "draft_updated": True,
-            "workflow_state": session.workflow_state,
+            "checkpoint_updated": bool(updated_fields),
+            "workflow_state": res["workflow_state"],
         }
 
     # -----------------------------------------------------------------

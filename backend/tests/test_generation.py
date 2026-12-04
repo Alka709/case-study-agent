@@ -275,10 +275,12 @@ async def test_skill_bundle_prompt_modes_reduce_bloat():
     assert "Phase 2:" not in interview_prompt
     assert "Three-Tier Evidence Classification" not in interview_prompt
     assert "CASE STUDY TEMPLATE" not in interview_prompt
+    assert "3.8X ROI" not in draft_prompt
+    assert "42% operational efficiency" not in draft_prompt
 
 
 async def test_post_generation_grounding_pass_fixes_and_guards_truncation():
-    """Post-generation grounding pass applies valid repairs and rejects truncated output."""
+    """Two-step fact-check critic + Markdown repair applies valid fixes and guards truncation."""
     from app.services.generation import generate_case_study
 
     project = _make_full_project()
@@ -289,31 +291,102 @@ async def test_post_generation_grounding_pass_fixes_and_guards_truncation():
         patch(
             "app.services.generation.chat_completion",
             new_callable=AsyncMock,
-            return_value=MOCK_DRAFT,
-        ),
+            side_effect=[MOCK_DRAFT, fixed_draft],
+        ) as mock_chat,
         patch(
             "app.services.llm_client.structured_extraction",
             new_callable=AsyncMock,
-            return_value={"status": "fixed", "corrected_content": fixed_draft},
-        ) as mock_ground,
+            return_value={
+                "status": "fail",
+                "unsupported_claims": ["Client name mismatch"],
+                "omitted_metrics": [],
+                "keyword_gaps": [],
+                "brand_issues": [],
+            },
+        ) as mock_critic,
     ):
         res = await generate_case_study(project, seo_cfg, [])
 
-    mock_ground.assert_awaited_once()
+    mock_critic.assert_awaited_once()
+    assert mock_chat.await_count == 2
     assert "Melbourne Freight Co" in res["content"]
 
     with (
         patch(
             "app.services.generation.chat_completion",
             new_callable=AsyncMock,
-            return_value=MOCK_DRAFT,
+            side_effect=[MOCK_DRAFT, "Too short"],
         ),
         patch(
             "app.services.llm_client.structured_extraction",
             new_callable=AsyncMock,
-            return_value={"status": "fixed", "corrected_content": "Too short"},
+            return_value={"status": "fail", "unsupported_claims": ["Claim"]},
         ),
     ):
         res_truncated = await generate_case_study(project, seo_cfg, [])
 
     assert "Melbourne Logistics Co" in res_truncated["content"]
+
+
+async def test_context_adaptive_prompt_targets_sparse_and_rich_inputs():
+    """Sparse input targets 400-600 words with verified domain grounding; rich input targets 800-1,200."""
+    from app.services.generation import _build_generation_prompt
+    from app.services.seo.seo_service import generate_seo_metadata
+
+    rich_project = _make_full_project()
+    InterviewStateManager.set_field(
+        rich_project,
+        "business_challenge",
+        "Manual spreadsheets and fragmented email chains delayed daily dispatch across five warehouses and created inventory errors.",
+    )
+    InterviewStateManager.set_field(
+        rich_project,
+        "solution_description",
+        "Jaarvis built a centralised logistics order and dispatch management web application integrating ERP and carrier APIs.",
+    )
+    InterviewStateManager.set_field(
+        rich_project,
+        "key_functionalities",
+        "Automated order intake, carrier rate comparison, live dispatch status tracking, exception alerts, and daily ops reporting.",
+    )
+    InterviewStateManager.set_field(
+        rich_project,
+        "existing_processes",
+        "Shared Excel workbooks updated manually by dispatch coordinators twice per day across multiple regional depots.",
+    )
+    InterviewStateManager.set_field(
+        rich_project,
+        "operational_consequences",
+        "High rework rates, missed carrier cutoffs, and limited capacity to scale daily shipment volume.",
+    )
+    seo_rich = generate_seo_metadata(rich_project, {"primary_keyword": "custom logistics software"})
+    rich_prompt = _build_generation_prompt(rich_project, seo_rich)
+    assert "RICH" in rich_prompt
+    assert "800–1,200" in rich_prompt
+
+    sparse_project = default_project_data()
+    InterviewStateManager.set_field(sparse_project, "project_name", "Logistics Portal")
+    InterviewStateManager.set_field(sparse_project, "client_name", "Australian Logistics Firm")
+    InterviewStateManager.set_field(sparse_project, "business_challenge", "Manual spreadsheets slowed dispatch.")
+    InterviewStateManager.set_field(sparse_project, "solution_description", "Built an automated logistics portal.")
+    InterviewStateManager.set_field(sparse_project, "results_qualitative", "Faster coordination and reduced manual work.")
+    seo_sparse = generate_seo_metadata(sparse_project, {"primary_keyword": "logistics portal"})
+    sparse_prompt = _build_generation_prompt(sparse_project, seo_sparse)
+    assert "SPARSE" in sparse_prompt
+    assert "400–600" in sparse_prompt
+    assert "general industry context" in sparse_prompt
+
+
+async def test_prompt_forbids_invented_quote_attribution_and_rejected_alternatives():
+    """Generation prompt forbids invented speaker titles and unstated rejected alternatives."""
+    from app.services.generation import _build_generation_prompt
+    from app.services.seo.seo_service import generate_seo_metadata
+
+    project = _make_full_project()
+    project["alternatives_considered"] = None
+    project["client_feedback"] = "the efficiency improved"
+    seo_meta = generate_seo_metadata(project, {"primary_keyword": "ai customer support automation"})
+    prompt = _build_generation_prompt(project, seo_meta)
+
+    assert "NEVER invent a speaker title or role" in prompt
+    assert "OMIT any comparison against rejected alternatives" in prompt

@@ -35,7 +35,6 @@ BANNED_WORDS = [
 AU_ENGLISH_PAIRS = [
     ("realize", "realise"),
     ("organize", "organise"),
-    ("organize", "organise"),
     ("optimize", "optimise"),
     ("analyze", "analyse"),
     ("color", "colour"),
@@ -105,14 +104,67 @@ def validate_case_study(
     if seo_metadata.get("primary_keyword"):
         _check_keyword_density(content, seo_metadata["primary_keyword"], result)
 
-    # Word count
+    # Word count (adaptive when project_data is supplied)
     word_count = len(content.split())
-    if word_count < 800:
-        result.add_warning(f"Word count is {word_count} — aim for 800–1,500 words.")
-    elif word_count > 1500:
-        result.add_warning(f"Word count is {word_count} — consider trimming to stay under 1,500 words.")
+    depth = classify_input_depth(project_data) if project_data is not None else "rich"
+    min_words = 400 if depth == "sparse" else 800
+    max_words = 600 if depth == "sparse" else 1500
+    if word_count < min_words:
+        result.add_warning(f"Word count is {word_count} — aim for {min_words}–{max_words:,} words.")
+    elif word_count > max_words:
+        result.add_warning(f"Word count is {word_count} — consider trimming to stay under {max_words:,} words.")
 
     return result
+
+
+_SUBSTANTIVE_FIELDS = (
+    "business_challenge",
+    "existing_processes",
+    "operational_consequences",
+    "discovery_advice",
+    "alternatives_considered",
+    "solution_description",
+    "key_functionalities",
+    "tech_stack",
+    "results_quantitative",
+    "results_qualitative",
+)
+
+
+def classify_input_depth(project_data: Optional[dict]) -> str:
+    """Classify project_data as 'rich' (800-1,200 words) or 'sparse' (400-600 words)."""
+    if not project_data:
+        return "rich"
+
+    quant = str(project_data.get("results_quantitative") or "").strip()
+    quant_lower = quant.lower()
+    has_real_metrics = (
+        bool(quant)
+        and quant_lower not in {"__declined__", "none", "n/a", "no"}
+        and not any(
+            neg in quant_lower
+            for neg in ("no verified", "qualitative only", "not available", "no metrics", "no numerical")
+        )
+        and bool(re.search(r"\d", quant))
+    )
+
+    total_words = 0
+    populated_count = 0
+    for field in _SUBSTANTIVE_FIELDS:
+        val = project_data.get(field)
+        if not val:
+            continue
+        s = str(val).strip()
+        if not s or s.lower() in {"__declined__", "none", "n/a", "no"}:
+            continue
+        populated_count += 1
+        total_words += len(s.split())
+
+    if (has_real_metrics and populated_count >= 6 and total_words >= 70) or (
+        populated_count >= 7 and total_words >= 120
+    ):
+        return "rich"
+    return "sparse"
 
 
 def _check_banned_words(content: str, result: ValidationResult) -> None:

@@ -83,5 +83,9 @@ def mock_llm():
         "app.services.llm_client.structured_extraction",
         new_callable=AsyncMock,
         return_value={},
-    ) as mock_extract:
+    ) as mock_extract, patch(
+        "app.services.extraction.structured_extraction",
+        new_callable=AsyncMock,
+        return_value={},
+    ):
         yield {"chat": mock_chat, "extract": mock_extract}

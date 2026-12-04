@@ -123,7 +123,8 @@ def generate_checkpoint(
     if not primary_kw and project_data.get("seo_keywords"):
         raw_keywords = project_data["seo_keywords"]
         if raw_keywords and raw_keywords not in {"__declined__", "none", "n/a"}:
-            parts = [p.strip().strip("\"'").strip() for p in re.split(r"[,;]", raw_keywords) if p.strip()]
+            from app.services.seo.seo_service import _clean_keyword_list
+            parts = _clean_keyword_list(raw_keywords)
             if parts:
                 primary_kw = parts[0]
                 kw_source = "interview"
@@ -253,10 +254,13 @@ async def apply_corrections(
             from app.services.seo.seo_service import _clean_keyword_list
             cleaned = _clean_keyword_list(value)
             if cleaned:
-                if not seo_config.get("primary_keyword"):
+                if not seo_config.get("primary_keyword") or seo_config.get("keyword_source") == "interview":
                     seo_config["primary_keyword"] = cleaned[0]
-                if len(cleaned) > 1 and not seo_config.get("secondary_keywords"):
-                    seo_config["secondary_keywords"] = cleaned[1:]
+                    seo_config["keyword_source"] = "interview"
+                if len(cleaned) > 1 and (
+                    not seo_config.get("secondary_keywords") or seo_config.get("keyword_source") == "interview"
+                ):
+                    seo_config["secondary_keywords"] = cleaned[1:4]
 
     return project_data, interview_progress, updated_fields
 

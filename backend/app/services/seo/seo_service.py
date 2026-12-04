@@ -201,6 +201,7 @@ def _clean_keyword_list(val: Any) -> list[str]:
     cleaned = []
     for item in items:
         c = _clean_str(item)
+        c = re.sub(r"^(?:and|or)\s+", "", c, flags=re.IGNORECASE).strip()
         if c and c.lower() not in {"__declined__", "none", "n/a"} and c not in cleaned:
             cleaned.append(c)
     return cleaned

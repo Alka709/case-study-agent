@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +17,6 @@ from app.services.generation import revise_case_study
 from app.services.session_service import SessionService
 from app.services.seo.seo_service import generate_seo_metadata, suggest_keywords
 from app.services.seo.traditional_seo_engine import evaluate_traditional_seo
-from app.services.workflow import WorkflowState
 
 router = APIRouter(prefix="/sessions/{session_id}/seo", tags=["seo"])
 
@@ -218,21 +215,7 @@ async def revise_draft_with_traditional_seo(
             detail="No recommendations or instructions provided for revision.",
         )
 
-    # 1. Archive current draft and assessment to history
-    history = list(session.draft_history or [])
-    history.append({
-        "version": len(history) + 1,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "draft": session.draft,
-        "traditional_seo_assessment": session.traditional_seo_assessment,
-        "action": "revised_from_traditional_seo",
-        "recommendations_addressed": request.selected_recommendations,
-        "user_instructions": request.additional_instructions,
-    })
-    session.draft_history = history
-    flag_modified(session, "draft_history")
-
-    # 2. Build revision instructions
+    # 1. Build revision instructions (history & sync handled by SessionService.apply_revision)
     instruction_lines = [
         "Revise the case study draft by addressing the following traditional SEO improvements:",
     ]
@@ -283,31 +266,28 @@ async def revise_draft_with_traditional_seo(
     )
 
     combined_instructions = "\n".join(instruction_lines)
+    has_user_notes = bool(request.additional_instructions and request.additional_instructions.strip())
 
-    # 3. Apply revision
-    revised = await revise_case_study(
-        current_content=session.draft.get("content", ""),
-        revision_instructions=combined_instructions,
-        project_data=session.project_data,
-        seo_config=session.seo_config or {},
-        existing_metadata=session.draft.get("seo_metadata"),
-        existing_briefs=session.draft.get("image_briefs"),
-        selected_recommendations=request.selected_recommendations,
-    )
-
-    # 4. Save updated draft and mark assessment for re-run
-    session.draft = revised
-    session.traditional_seo_assessment = None
-    session.workflow_state = WorkflowState.DRAFT_READY.value
-    flag_modified(session, "draft")
-    flag_modified(session, "traditional_seo_assessment")
-
-    await db.commit()
+    try:
+        res = await svc.apply_revision(
+            session,
+            combined_instructions,
+            extract_facts=has_user_notes,
+            history_action="revised_from_traditional_seo",
+            recommendations_addressed=request.selected_recommendations,
+            user_instructions=request.additional_instructions,
+            commit=True,
+            revise_fn=revise_case_study,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return {
         "message": "Draft revised based on selected traditional SEO recommendations.",
-        "draft": revised,
-        "workflow_state": session.workflow_state,
-        "draft_history_count": len(session.draft_history),
+        "draft": res["draft"],
+        "workflow_state": res["workflow_state"],
+        "draft_history_count": res["draft_history_count"],
+        "updated_fields": res["updated_fields"],
+        "checkpoint_updated": bool(res["updated_fields"]),
     }
 

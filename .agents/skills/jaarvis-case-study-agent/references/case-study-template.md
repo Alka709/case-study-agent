@@ -66,7 +66,7 @@ Present outcomes using concrete metrics and real operational deltas.
 ## 7. Client Perspective (CONDITIONAL SECTION)
 - **If an approved client quote is available**:
   > *"Exact approved quote from the client."*
-  > — **[Client Name], [Client Title], [Company Name]**
+  > Include speaker name, title, or company attribution ONLY if explicitly stated in the interview; otherwise omit attribution (never invent a role or title).
 - **If a quote is explicitly marked pending approval**:
   > *Status: Client quote pending review [CONFIRM with client].*
 - **If no client quote was provided or the topic was declined**:

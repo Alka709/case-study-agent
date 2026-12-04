@@ -218,3 +218,30 @@ def test_validation_with_project_data_flags_omitted_metric_and_allows_confirmed_
     result = validate_case_study(draft, seo, project_data=project_data)
     assert any("36%" in w for w in result.warnings)
     assert not any("[CONFIRM]" in w and "4X" in w for w in result.warnings)
+
+
+def test_sparse_project_accepts_400_to_600_word_draft_without_warning():
+    """Sparse project inputs validate a crisp 450-word draft cleanly without an 800-word warning."""
+    from app.services.validation import classify_input_depth
+
+    sparse_project = {
+        "business_challenge": "Manual spreadsheets.",
+        "solution_description": "Automated portal.",
+        "results_quantitative": None,
+        "results_qualitative": "Improved efficiency.",
+    }
+    assert classify_input_depth(sparse_project) == "sparse"
+
+    draft = _make_draft(
+        "# Custom Software Delivery | Jaarvis Case Study\n\n"
+        "## Executive Summary\n\n"
+        "Jaarvis Technologies helped the client replace manual spreadsheets with custom software delivery.\n\n"
+        + ("Logistics operations improved cleanly. " * 110)
+    )
+    seo = _make_seo(
+        primary_kw="custom software delivery",
+        title="Custom Software Delivery | Jaarvis Case Study",
+        meta="How Jaarvis helped an Australian logistics firm replace manual spreadsheets with an automated custom software portal for operations.",
+    )
+    result = validate_case_study(draft, seo, project_data=sparse_project)
+    assert not any("word count" in w.lower() for w in result.warnings)

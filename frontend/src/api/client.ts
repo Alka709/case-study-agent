@@ -60,6 +60,7 @@ export const api = {
       workflow_state: string
       trigger_generation: boolean
       draft_updated: boolean
+      checkpoint_updated?: boolean
     }>('POST', `/sessions/${sessionId}/messages/`, { message }),
 
   getMessages: (sessionId: string) =>
@@ -113,7 +114,13 @@ export const api = {
     request<{ draft: import('../types').DraftData; workflow_state: string }>('GET', `/sessions/${sessionId}/draft`),
 
   reviseDraft: (sessionId: string, instructions: string) =>
-    request<{ message: string; draft: import('../types').DraftData; workflow_state: string }>(
+    request<{
+      message: string
+      draft: import('../types').DraftData
+      workflow_state: string
+      updated_fields?: string[]
+      checkpoint_updated?: boolean
+    }>(
       'POST',
       `/sessions/${sessionId}/draft/revise`,
       { instructions },

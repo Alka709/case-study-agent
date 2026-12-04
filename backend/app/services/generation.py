@@ -22,7 +22,11 @@ from app.services import llm_client
 from app.services.interview_state import INTERVIEW_TOPICS, OPTIONAL_TOPICS
 from app.services.llm_client import chat_completion
 from app.services.seo.seo_service import generate_seo_metadata
-from app.services.validation import collect_deterministic_grounding_issues, validate_case_study
+from app.services.validation import (
+    classify_input_depth,
+    collect_deterministic_grounding_issues,
+    validate_case_study,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +113,6 @@ async def revise_case_study(
     seo_config: dict,
     existing_metadata: Optional[dict] = None,
     existing_briefs: Optional[list] = None,
-    selected_recommendations: Optional[list[str]] = None,
 ) -> dict:
     """Apply user revision instructions to an existing draft.
 
@@ -158,7 +161,12 @@ Do NOT wrap your response in a code block or any ``` fencing — output the Mark
     content = _strip_code_fences(content)
 
     # Post-generation grounding, anti-fabrication, and brand compliance pass
-    content = await _verify_and_ground_draft(content, project_data, seo_metadata)
+    content = await _verify_and_ground_draft(
+        content,
+        project_data,
+        seo_metadata,
+        revision_instructions=revision_instructions,
+    )
 
     # Ensure [CONFIRM] markers are removed for user-confirmed fields
     content = _clean_confirmed_markers(content, project_data)
@@ -171,7 +179,9 @@ Do NOT wrap your response in a code block or any ``` fencing — output the Mark
         "content": content,
         "sections": sections,
         "seo_metadata": seo_metadata,
-        "image_briefs": _generate_image_briefs(project_data, primary_kw=seo_metadata.get("primary_keyword")),
+        "image_briefs": existing_briefs
+        if existing_briefs is not None
+        else _generate_image_briefs(project_data, primary_kw=seo_metadata.get("primary_keyword")),
         "validation": {
             "valid": validation.valid,
             "warnings": validation.warnings,
@@ -264,12 +274,15 @@ async def _verify_and_ground_draft(
     content: str,
     project_data: dict,
     seo_metadata: dict,
+    revision_instructions: Optional[str] = None,
 ) -> str:
-    """Post-generation grounding and compliance pass.
+    """Two-step post-generation fact-check critic and plain-Markdown repair pass.
 
-    Compares the generated draft strictly against Project Data and deterministic checks,
-    removing unsupported claims/embellishments, fixing banned words/US spelling, and
-    restoring omitted metrics without altering structure or SEO placements.
+    1. Critic (`structured_extraction`, compact JSON): checks claims, numbers, entities,
+       missing metrics, and missing target keywords against Project Data (plus approved
+       revision instructions when revising).
+    2. Repair (`chat_completion`, direct Markdown): runs ONLY when the critic or
+       deterministic validator flags issues, avoiding fragile Markdown-inside-JSON parsing.
     """
     if not content or not content.strip():
         return content
@@ -277,31 +290,37 @@ async def _verify_and_ground_draft(
     facts = _format_project_facts(project_data)
     det_issues = collect_deterministic_grounding_issues(content, project_data=project_data)
     det_section = (
-        "\nDeterministic Issues Detected (must fix in corrected_content):\n"
-        + "\n".join(f"- {iss}" for iss in det_issues)
+        "\nDeterministic Issues Detected:\n" + "\n".join(f"- {iss}" for iss in det_issues)
         if det_issues
+        else ""
+    )
+
+    revision_section = (
+        f"\nApproved Revision Instructions (edits requested directly by the user are approved):\n{revision_instructions}\n"
+        if revision_instructions and revision_instructions.strip()
         else ""
     )
 
     primary_kw = (seo_metadata.get("primary_keyword") or "").strip()
     sec_kws = seo_metadata.get("secondary_keywords") or []
 
-    schema = """
+    critic_schema = """
 {
-  "status": "pass | fixed",
-  "unsupported_claims": ["exact unsupported claim or embellishment found"],
+  "status": "pass | fail",
+  "unsupported_claims": ["exact unstated client claim, invented metric, timeline, client tech, or ungrounded consequence"],
   "omitted_metrics": ["exact metric or caveat from Project Data that was omitted"],
-  "corrected_content": "full corrected Markdown draft if status is 'fixed', otherwise empty string"
+  "keyword_gaps": ["missing clean primary or secondary keyword that factually fits Project Data"],
+  "brand_issues": ["banned hype words or US spelling issues"]
 }
 """
 
-    prompt = f"""You are a strict fact-checking editor verifying an unpublished Jaarvis Technologies B2B case study draft against the source Project Data.
+    critic_prompt = f"""You are a strict fact-checking critic comparing an unpublished Jaarvis Technologies case study draft against Source Project Data.
 
-Source Project Data (ONLY approved facts):
+Source Project Data (ONLY approved client facts):
 {facts}
-{det_section}
+{revision_section}{det_section}
 
-SEO Elements to Preserve:
+Target SEO Keywords:
 - Primary keyword: {primary_kw or 'none'}
 - Secondary keywords: {', '.join(sec_kws) if sec_kws else 'none'}
 
@@ -311,39 +330,78 @@ Draft to Audit:
 \"\"\"
 
 Audit Rules:
-1. Check every factual claim, adjective, technology, metric, timeline, delivery claim, and consequence against Source Project Data.
-2. Flag and REMOVE or soften any unstated embellishments (e.g. unstated security claims like 'Secure', unstated architecture like 'external databases', invented methodologies like 'single accountable team' or 'from initial discovery through to production', unstated causes like 'as customer demand grew', or invented At-a-Glance Engagement Model/Timeline values when not in Project Data).
-3. If Tech Stack is absent/None in Project Data, ensure At-a-Glance 'Tech Stack & Tools' says 'Not specified' rather than treating illustrative supporting notes as confirmed tech stack.
-4. Restore any quantitative metrics or clarification caveats from Results Quantitative that were omitted (e.g. missing percentages or ROI figures).
-5. Replace any banned buzzwords (cutting-edge, seamless, seamlessly, revolutionary, game-changing, robust, one-stop shop) with plain language, and fix any US spelling to Australian English.
-6. Preserve all Markdown headings (# H1, ## H2), primary/secondary keywords, natural internal links, and the ## At-a-Glance table structure.
-7. If the draft is already fully grounded and has no deterministic issues, return status="pass" and corrected_content=""."""
+1. Check every client-specific claim, number, metric, timeline, industry label, technology, quote attribution, rejected alternative, and consequence against Source Project Data (and Approved Revision Instructions, if present).
+2. Brief general industry background or verified Jaarvis methodology (problem-first scoping, vendor-neutral build, single accountable team) is acceptable ONLY if clearly framed as general context and NOT attributed as an unstated client event/system/metric, and does NOT mention discovery advice when Discovery Advice is absent/None.
+3. NEVER allow invented quote speaker names/titles (e.g. "Support Operations Lead") not explicitly present in Client Feedback, and NEVER allow invented comparisons to rejected alternatives (e.g. "rather than pre-scripted chatbots" or "off-the-shelf tools") when Alternatives Considered is absent/None.
+4. If Tech Stack is absent/None in Project Data, At-a-Glance 'Tech Stack & Tools' must say 'Not specified'. If Client Industry is absent/None, do not invent an unstated sub-sector beyond what Project Data supports.
+5. Unless Approved Revision Instructions asked to remove metrics, flag quantitative metrics from Results Quantitative that were omitted.
+6. Flag any target primary/secondary keywords missing from prose or subheadings when factually supported by Project Data.
+7. Return status="pass" with empty lists if everything is grounded and clean; otherwise return status="fail" with specific items."""
 
     try:
-        res = await llm_client.structured_extraction(
-            prompt=prompt,
-            schema_description=schema,
+        critic = await llm_client.structured_extraction(
+            prompt=critic_prompt,
+            schema_description=critic_schema,
             temperature=0.0,
-            max_tokens=6000,
+            max_tokens=1500,
         )
     except Exception as exc:
-        logger.warning("Post-generation grounding pass failed; keeping generated draft: %s", exc)
+        logger.warning("Post-generation fact-check critic failed; keeping draft: %s", exc)
+        critic = {}
+
+    unsupported = critic.get("unsupported_claims") or [] if isinstance(critic, dict) else []
+    omitted = critic.get("omitted_metrics") or [] if isinstance(critic, dict) else []
+    kw_gaps = critic.get("keyword_gaps") or [] if isinstance(critic, dict) else []
+    brand_issues = critic.get("brand_issues") or [] if isinstance(critic, dict) else []
+    critic_status = str(critic.get("status", "")).lower() if isinstance(critic, dict) else ""
+
+    needs_repair = (
+        critic_status in {"fail", "fixed"}
+        or bool(unsupported or omitted or kw_gaps or brand_issues or det_issues)
+    )
+    if not needs_repair:
         return content
 
-    if not isinstance(res, dict):
+    issues_lines: list[str] = []
+    if unsupported:
+        issues_lines.append("Unsupported client claims to remove or soften:\n" + "\n".join(f"- {x}" for x in unsupported))
+    if omitted:
+        issues_lines.append("Omitted Project Data metrics/caveats to restore accurately:\n" + "\n".join(f"- {x}" for x in omitted))
+    if kw_gaps:
+        issues_lines.append("Missing target keywords to weave naturally into prose or a relevant ## H2/### H3 heading (plain text, never bolded):\n" + "\n".join(f"- {x}" for x in kw_gaps))
+    if brand_issues or det_issues:
+        all_brand = list(dict.fromkeys([*brand_issues, *det_issues]))
+        issues_lines.append("Deterministic / brand / Australian English issues to fix:\n" + "\n".join(f"- {x}" for x in all_brand))
+
+    repair_suffix = f"""
+You are a strict fact-checking editor repairing a Jaarvis Technologies case study draft.
+Apply ONLY the fixes listed below while preserving valid sections, headings, internal links, and the ## At-a-Glance table.
+Do NOT invent new client facts, numbers, timelines, or technologies. Keep keywords as plain prose (NEVER bold **...**).
+Return ONLY the full corrected Markdown directly — no preamble, no explanation, and no ``` code fences.
+
+Source Project Data:
+{facts}
+{revision_section}
+Fixes Required:
+{chr(10).join(issues_lines)}
+"""
+
+    try:
+        repaired = await chat_completion(
+            messages=[{"role": "user", "content": f"Draft to repair:\n\n{content}"}],
+            system_suffix=repair_suffix,
+            temperature=0.0,
+            max_tokens=6000,
+            prompt_mode="draft",
+        )
+    except Exception as exc:
+        logger.warning("Post-generation repair pass failed; keeping original draft: %s", exc)
         return content
 
-    corrected = res.get("corrected_content")
-    if (
-        isinstance(corrected, str)
-        and corrected.strip()
-        and res.get("status", "").lower() != "pass"
-    ):
-        cleaned = _strip_code_fences(corrected)
-        # Guard against truncated/corrupted rewrites replacing a valid draft
-        if len(cleaned) >= max(200, int(len(content) * 0.45)) and "#" in cleaned:
-            return cleaned
-
+    cleaned = _strip_code_fences(repaired or "")
+    # Guard against empty/truncated rewrites replacing a valid draft
+    if len(cleaned) >= max(200, int(len(content) * 0.45)) and "#" in cleaned:
+        return cleaned
     return content
 
 
@@ -375,7 +433,11 @@ def _build_generation_prompt(
     )
 
     if has_testimonial:
-        testimonial_instruction = "INCLUDE the client testimonial/quote from the data."
+        testimonial_instruction = (
+            "INCLUDE the client testimonial/quote from the data verbatim. "
+            "Include a speaker name, title, or company attribution ONLY if explicitly provided in Client Feedback; "
+            "otherwise omit the attribution line (NEVER invent a speaker title or role)."
+        )
     elif is_quote_pending:
         testimonial_instruction = "OMIT any fabricated quote. Include: 'Client quote pending review [CONFIRM with client].'"
     else:
@@ -383,6 +445,17 @@ def _build_generation_prompt(
             "OMIT the Client Perspective / testimonial section entirely — no client quote was provided. "
             "Do NOT invent a quote and do NOT insert a '[CONFIRM with client]' placeholder."
         )
+
+    has_alternatives = (
+        project_data.get("alternatives_considered") is not None
+        and str(project_data.get("alternatives_considered")).strip().lower() not in {"__declined__", "none", "n/a", "no"}
+    )
+
+    alternatives_instruction = (
+        "INCLUDE the stated alternatives considered and rationale in The Solution & Delivery."
+        if has_alternatives
+        else "OMIT any comparison against rejected alternatives or other tools (e.g. do NOT invent phrases like 'rather than pre-scripted chatbots' or 'off-the-shelf products') — alternatives were not provided."
+    )
 
     has_consequences = (
         project_data.get("operational_consequences") is not None
@@ -431,10 +504,20 @@ Map the collected project data accurately into the sections and structure reques
     sec_kw_display = ", ".join(sec_kws) if sec_kws else "none specified"
     sec_kw_instruction = (
         f"- Secondary keywords: {sec_kw_display}\n"
-        f"  - Naturally incorporate 2–3 of these secondary keywords into relevant Challenge, Solution, or Architecture sections ONLY where factually supported by Project Data (never force unrelated keywords or fabricate capabilities)."
+        f"  - Naturally weave EACH listed secondary keyword into relevant Challenge, Solution, Architecture sections, or an appropriate subheading (## H2 / ### H3) ONLY where factually supported by Project Data (never force unrelated keywords or fabricate capabilities)."
         if sec_kws
         else ""
     )
+
+    input_depth = classify_input_depth(project_data)
+    if input_depth == "rich":
+        depth_instruction = (
+            "- Input Depth: RICH — target 800–1,200 words using comprehensive workflow, architecture, and verified metric details from Project Data."
+        )
+    else:
+        depth_instruction = (
+            "- Input Depth: SPARSE — target a crisp, high-signal 400–600 words cleanly structured for long-tail search. NEVER invent client metrics, systems, timelines, or outcomes to pad length. To add legitimate depth where client facts are concise, you may include brief **general industry context** (clearly framed as general sector reality, never attributed to the client's specific unstated processes/losses) and **verified Jaarvis delivery principles** from Brand Context (problem-first scoping, vendor-neutral engineering, single accountable team — omit discovery-phase references if Discovery Advice is absent/declined)."
+        )
 
     return f"""
 You are generating a complete, publication-ready case study for Jaarvis Technologies.
@@ -453,19 +536,20 @@ You are generating a complete, publication-ready case study for Jaarvis Technolo
 
 ## Section Instructions
 {discovery_instruction}
+{alternatives_instruction}
 {consequences_instruction}
 {testimonial_instruction}
 {results_instruction}
 
 ## Writing, Brand & SEO Rules
-- Ground all facts strictly in Project Data; omit any section whose data is absent.
+- Ground all client-specific facts strictly in Project Data; omit any section whose data is absent.
 - Use Australian English, numerals for statistics, and a formal, calm, plain-spoken tone (no hype buzzwords).
 - Preserve `[CONFIRM]` tags only on items marked `[CONFIRM]` in Project Data (or explicitly pending client feedback).
 {primary_kw_instruction}
 {sec_kw_instruction}
 - Use primary and secondary keywords naturally in plain prose — NEVER bold keywords (**...**) just to highlight them.
 - Embed internal links naturally inside narrative sentences (such as in The Solution & Delivery) — NEVER place links inside parentheses and NEVER place links inside the ## At-a-Glance table.
-- Target 600–1,200 words (never invent details to inflate word count), using `# H1`, `## H2`, `### H3`, and a Next Steps CTA at the end.
+{depth_instruction} Using `# H1`, `## H2`, `### H3`, and a Next Steps CTA at the end.
 
 ## Output Format
 Generate the full case study using Markdown headings and body text, starting directly with the # H1 heading followed immediately by ## Executive Summary.

@@ -76,6 +76,7 @@ Fields:
 - client_feedback: string — testimonial, quote or feedback from the client
 - supporting_materials: string — any additional project context, details, or content the user wants added to the draft that was not covered by other fields (preserve any 'illustrative' or 'not verified' caveats verbatim)
 - seo_keywords: string — target SEO keywords mentioned
+- _proceed_to_checkpoint: boolean — set to true ONLY if the user clearly wants to stop answering questions and move directly to the Evidence Checkpoint / case study generation (e.g., agreeing when asked whether to proceed, asking to use what has been collected so far, or saying they are done and want to draft now); otherwise omit
 """
 
 # ---------------------------------------------------------------------------

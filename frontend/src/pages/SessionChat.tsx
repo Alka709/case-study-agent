@@ -102,6 +102,7 @@ export default function SessionChat() {
   const [checkpointFormatted, setCheckpointFormatted] = useState<string>('')
   const [revisionText, setRevisionText] = useState('')
   const [revising, setRevising] = useState(false)
+  const [revisionNotice, setRevisionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [traditionalSeoAssessment, setTraditionalSeoAssessment] = useState<TraditionalSEOAssessment | null>(null)
   const [pollingGeneration, setPollingGeneration] = useState(false)
 
@@ -203,8 +204,8 @@ export default function SessionChat() {
         setTraditionalSeoAssessment(draftData.draft.traditional_seo_assessment ?? null)
       }
 
-      // Reload checkpoint if we're in checkpoint state
-      if (['checkpoint_ready', 'awaiting_confirmation'].includes(result.workflow_state)) {
+      // Reload checkpoint if we're in checkpoint state or a revision updated project fields
+      if (['checkpoint_ready', 'awaiting_confirmation'].includes(result.workflow_state) || result.checkpoint_updated) {
         try {
           const cp = await api.getCheckpoint(sessionId)
           setCheckpoint(cp.checkpoint)
@@ -256,13 +257,29 @@ export default function SessionChat() {
     if (!revisionText.trim() || !sessionId) return
     setRevising(true)
     setError(null)
+    setRevisionNotice(null)
     try {
       const result = await api.reviseDraft(sessionId, revisionText.trim())
       setDraft(result.draft)
       setTraditionalSeoAssessment(result.draft.traditional_seo_assessment ?? null)
       setRevisionText('')
+      if (result.checkpoint_updated) {
+        try {
+          const cp = await api.getCheckpoint(sessionId)
+          setCheckpoint(cp.checkpoint)
+          setCheckpointFormatted(cp.formatted)
+        } catch {
+          // Ignore if checkpoint fetch fails
+        }
+      }
+      const synced = result.updated_fields && result.updated_fields.length > 0
+        ? ` (checkpoint synced: ${result.updated_fields.join(', ')})`
+        : ''
+      setRevisionNotice({ type: 'success', text: `Revision applied to draft${synced}.` })
     } catch (err: unknown) {
-      setError((err as Error).message)
+      const msg = (err as Error).message || 'Failed to apply revision.'
+      setError(msg)
+      setRevisionNotice({ type: 'error', text: msg })
     } finally {
       setRevising(false)
     }
@@ -362,6 +379,7 @@ export default function SessionChat() {
               draft={draft}
               revisionText={revisionText}
               revising={revising}
+              revisionNotice={revisionNotice}
               workflowState={workflowState}
               onRevisionChange={setRevisionText}
               onRevise={handleRevise}
@@ -377,9 +395,18 @@ export default function SessionChat() {
               hasDraft={!!draft}
               initialAssessment={traditionalSeoAssessment}
               onAssessmentUpdated={setTraditionalSeoAssessment}
-              onDraftRevised={(revisedDraft) => {
+              onDraftRevised={async (revisedDraft) => {
                 setDraft(revisedDraft)
                 setTraditionalSeoAssessment(null)
+                if (sessionId) {
+                  try {
+                    const cp = await api.getCheckpoint(sessionId)
+                    setCheckpoint(cp.checkpoint)
+                    setCheckpointFormatted(cp.formatted)
+                  } catch {
+                    // Ignore if checkpoint fetch fails
+                  }
+                }
               }}
             />
           )}
@@ -726,11 +753,12 @@ function CheckpointPanel({
 }
 
 function DraftPanel({
-  draft, revisionText, revising, workflowState, onRevisionChange, onRevise, onDraftUpdate, sessionId,
+  draft, revisionText, revising, revisionNotice, workflowState, onRevisionChange, onRevise, onDraftUpdate, sessionId,
 }: {
   draft: DraftData
   revisionText: string
   revising: boolean
+  revisionNotice: { type: 'success' | 'error'; text: string } | null
   workflowState: string
   onRevisionChange: (v: string) => void
   onRevise: () => void
@@ -956,6 +984,21 @@ function DraftPanel({
       {workflowState !== 'finalised' && !isEditing && (
         <div style={styles.revisionArea}>
           <label style={styles.revisionLabel} htmlFor="revision-input">Request revisions</label>
+          {revisionNotice && (
+            <div
+              role="status"
+              style={{
+                fontSize: '0.825rem',
+                marginBottom: '0.5rem',
+                padding: '0.5rem 0.75rem',
+                borderRadius: 4,
+                background: revisionNotice.type === 'success' ? 'rgba(25,135,84,0.1)' : 'rgba(220,53,69,0.1)',
+                color: revisionNotice.type === 'success' ? 'var(--color-success)' : 'var(--color-danger)',
+              }}
+            >
+              {revisionNotice.text}
+            </div>
+          )}
           <div style={styles.revisionRow}>
             <textarea
               id="revision-input"

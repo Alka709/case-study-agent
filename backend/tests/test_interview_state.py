@@ -395,3 +395,47 @@ async def test_interview_blocks_markdown_checkpoint_leak_structurally():
     assert "Evidence Checkpoint" not in reply
     assert "###" not in reply
     assert "alternative" in reply.lower()
+
+
+@pytest.mark.asyncio
+async def test_semantic_proceed_to_checkpoint_readies_checkpoint_without_keyword_list():
+    """Semantic _proceed_to_checkpoint transitions to checkpoint_ready and sets ready_to_generate=True."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.checkpoint import generate_checkpoint
+    from app.services.interview_engine import InterviewEngine
+
+    engine = InterviewEngine()
+    data = default_project_data()
+    progress = default_interview_progress()
+    InterviewStateManager.set_field(data, "business_challenge", "Manual ticket triage.")
+    InterviewStateManager.set_field(data, "solution_description", "Automated triage portal.")
+    InterviewStateManager.mark_topic(progress, "business_challenge", TopicState.COMPLETED)
+    InterviewStateManager.mark_topic(progress, "solution_description", TopicState.COMPLETED)
+    InterviewStateManager.mark_topic(progress, "existing_processes", TopicState.ASKED)
+
+    with (
+        patch(
+            "app.services.interview_engine.extract_information",
+            new_callable=AsyncMock,
+            return_value={"_proceed_to_checkpoint": True},
+        ),
+        patch(
+            "app.services.interview_engine.chat_completion",
+            new_callable=AsyncMock,
+            return_value="Shall I prepare the evidence checkpoint for your review?",
+        ),
+    ):
+        out = await engine.process_message(
+            user_message="proceed with what u have",
+            project_data=data,
+            interview_progress=progress,
+            conversation_history=[],
+            last_question="Would you like to target a keyword, or shall we proceed with what we have?",
+            last_topic="existing_processes",
+            workflow_state="interviewing",
+        )
+
+    assert out["new_workflow_state"] == "checkpoint_ready"
+    assert "_proceed_to_checkpoint" not in out["project_data"]
+    cp = generate_checkpoint(out["project_data"], out["interview_progress"], {})
+    assert cp["ready_to_generate"] is True

@@ -178,3 +178,15 @@ def test_internal_links_natural_anchors_word_boundaries_and_cap():
     assert "Ai" not in anchors
     assert "Erp" not in anchors
 
+
+def test_clean_keyword_list_strips_leading_conjunctions():
+    from app.services.seo.seo_service import _clean_keyword_list
+
+    raw = "Custom Logistics Software Development, Logistics Workflow Automation, and Custom Software Development Australia"
+    cleaned = _clean_keyword_list(raw)
+    assert cleaned == [
+        "Custom Logistics Software Development",
+        "Logistics Workflow Automation",
+        "Custom Software Development Australia",
+    ]
+

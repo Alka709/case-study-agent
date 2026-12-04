@@ -48,6 +48,7 @@ async def send_message(
         "workflow_state": session.workflow_state,
         "trigger_generation": result.get("trigger_generation", False),
         "draft_updated": result.get("draft_updated", False),
+        "checkpoint_updated": result.get("checkpoint_updated", False),
     }
 
 

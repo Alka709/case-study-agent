@@ -92,26 +92,24 @@ async def revise_draft(
         raise HTTPException(status_code=404, detail="Session not found.")
     if not session.draft:
         raise HTTPException(status_code=400, detail="No draft to revise.")
+    if not request.instructions.strip():
+        raise HTTPException(status_code=400, detail="Revision instructions cannot be empty.")
 
-    from app.services.generation import revise_case_study
-
-    revised = await revise_case_study(
-        current_content=session.draft.get("content", ""),
-        revision_instructions=request.instructions,
-        project_data=session.project_data,
-        seo_config=session.seo_config or {},
-    )
-    session.draft = revised
-    session.traditional_seo_assessment = None
-    session.workflow_state = WorkflowState.DRAFT_READY.value
-    flag_modified(session, "draft")
-    flag_modified(session, "traditional_seo_assessment")
-    await db.commit()
+    try:
+        res = await svc.apply_revision(
+            session,
+            request.instructions.strip(),
+            commit=True,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return {
         "message": "Draft revised.",
-        "draft": revised,
-        "workflow_state": session.workflow_state,
+        "draft": res["draft"],
+        "workflow_state": res["workflow_state"],
+        "updated_fields": res["updated_fields"],
+        "checkpoint_updated": bool(res["updated_fields"]),
     }
 
 
