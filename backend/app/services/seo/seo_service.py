@@ -19,7 +19,7 @@ from typing import Any, Optional
 import httpx
 
 from app.core.config import get_settings
-from app.services.llm_client import structured_extraction
+from app.services import llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +87,7 @@ Examples of good keywords: 'custom software development melbourne', 'erp impleme
 
 Do not include search volumes, CPC or difficulty scores."""
 
-    result = await structured_extraction(prompt, schema)
+    result = await llm_client.structured_extraction(prompt, schema)
     if result.get("primary_keyword"):
         result["primary_keyword"] = _clean_str(result["primary_keyword"])
     if result.get("secondary_keywords"):
@@ -223,21 +223,56 @@ def _truncate_at_word_boundary(text: str, max_len: int) -> str:
     return res
 
 
+_ACRONYMS = {
+    "ai", "saas", "erp", "crm", "api", "apis", "rag", "ml", "bi", "it",
+    "aws", "sql", "b2b", "ui", "ux", "roi", "llm", "nlp", "mvp", "cto", "cio",
+}
+
+_META_OUTCOME_VERBS = (
+    "helped", "delivered", "reduced", "improved", "automated",
+    "built", "optimised", "engineered", "achieved",
+)
+
+
+def _smart_title_case(text: str) -> str:
+    """Title-case text while preserving common uppercase technical acronyms (AI, SaaS, ERP, etc.)."""
+    def _cap_part(word: str) -> str:
+        low = word.lower()
+        if low in _ACRONYMS:
+            return low[:-1].upper() + "s" if low.endswith("s") and low != "saas" and low != "aws" else ("SaaS" if low == "saas" else low.upper())
+        return word[:1].upper() + word[1:] if word else ""
+
+    out_words = []
+    for token in (text or "").split():
+        parts = token.split("-")
+        out_words.append("-".join(_cap_part(p) for p in parts))
+    return " ".join(out_words)
+
+
+def _smart_kw_prose(text: str) -> str:
+    """Preserve uppercase acronyms while formatting a keyword smoothly inside prose."""
+    return " ".join(
+        "-".join(
+            ("SaaS" if p.lower() == "saas" else (p.upper() if p.lower() in _ACRONYMS else p.lower()))
+            for p in tok.split("-")
+        )
+        for tok in (text or "").split()
+    )
+
+
 def _extract_clean_metric(results_str: Any, max_len: int = 55) -> str:
-    """Extract a clean, self-contained outcome metric without chopping words."""
+    """Extract a clean, self-contained outcome snippet without chopping words."""
     raw = _clean_str(results_str)
     if not raw:
         return ""
     lower = raw.lower()
-    if any(neg in lower for neg in ["not available", "no verified", "none", "n/a", "__declined__"]):
+    if any(neg in lower for neg in ("not available", "no verified", "none", "n/a", "__declined__", "qualitative only")):
         return ""
 
-    # Split on semicolon, period, or comma if followed by another metric
     clauses = re.split(r"[;\.]|\s+and\s+|,", raw)
     for c in clauses:
-        c = c.strip()
-        c_clean = re.sub(r"^(delivering|delivered|achieved|achieving)\s+", "", c, flags=re.IGNORECASE).strip()
-        if 15 <= len(c_clean) <= max_len:
+        c_clean = re.sub(r"^(delivering|delivered|achieved|achieving)\s+", "", c.strip(), flags=re.IGNORECASE).strip()
+        if 12 <= len(c_clean) <= max_len:
             return c_clean
 
     if clauses and clauses[0].strip():
@@ -245,86 +280,65 @@ def _extract_clean_metric(results_str: Any, max_len: int = 55) -> str:
         if len(first) <= max_len:
             return first
 
-    truncated = _truncate_at_word_boundary(raw, max_len)
-    return re.sub(r"^(delivering|delivered|achieved|achieving)\s+", "", truncated, flags=re.IGNORECASE).strip()
+    return re.sub(
+        r"^(delivering|delivered|achieved|achieving)\s+", "", _truncate_at_word_boundary(raw, max_len), flags=re.IGNORECASE
+    ).strip()
 
 
 def _build_seo_title(primary_kw: str, project_name: str, client: str) -> str:
-    """Generate SEO title between 50 and 65 characters without cutting words."""
+    """Generate clean fallback SEO title between 50 and 65 characters."""
     kw = _clean_str(primary_kw)
     pname = _clean_str(project_name)
     cname = _clean_str(client)
     if cname.lower() in {"client", "organisation", "a client", "an organisation", "none", "n/a"}:
         cname = ""
 
-    if kw:
-        t_kw = kw.title()
+    base_kw = _smart_title_case(kw or pname)
+    if base_kw:
         candidates = []
-        if cname and len(cname) <= 25:
-            candidates.append(f"{t_kw} for {cname} | Jaarvis Case Study")
-            candidates.append(f"Custom {t_kw} for {cname} | Jaarvis Case Study")
-            candidates.append(f"{t_kw} for {cname} | Jaarvis Technologies")
-            candidates.append(f"{t_kw} for {cname} | Jaarvis")
-        candidates.append(f"Custom {t_kw} Software Development | Jaarvis Case Study")
-        candidates.append(f"Enterprise {t_kw} Solutions | Jaarvis Case Study")
-        candidates.append(f"{t_kw} Case Study | Jaarvis Technologies")
-        candidates.append(f"{t_kw}: Enterprise Delivery | Jaarvis Case Study")
-        candidates.append(f"{t_kw} Transformation | Jaarvis Case Study")
-        candidates.append(f"{t_kw} Solutions | Jaarvis Case Study")
-        candidates.append(f"{t_kw} | Jaarvis Case Study")
-        candidates.append(f"{t_kw} | Jaarvis Technologies")
-        candidates.append(f"{t_kw} | Jaarvis")
-
+        if cname and len(cname) <= 28:
+            candidates.extend([
+                f"{base_kw} for {cname} | Jaarvis Case Study",
+                f"{base_kw} for {cname} | Jaarvis",
+            ])
+        candidates.extend([
+            f"{base_kw} Case Study | Jaarvis Technologies",
+            f"Custom {base_kw} Solutions | Jaarvis Case Study",
+            f"{base_kw} Solutions | Jaarvis Case Study",
+            f"{base_kw} | Jaarvis Case Study",
+            f"{base_kw} | Jaarvis Technologies",
+            f"{base_kw} | Jaarvis",
+        ])
         for cand in candidates:
             if 50 <= len(cand) <= 65:
                 return cand
-
-        # If keyword + suffix is > 65 characters, truncate keyword at word boundary
-        suffix = " | Jaarvis"
-        if len(t_kw) + len(suffix) > 65:
-            avail = 65 - len(suffix)
-            t_kw_short = _truncate_at_word_boundary(t_kw, avail)
-            return f"{t_kw_short}{suffix}"
-
-        # If keyword is short (< 50 chars with standard suffixes), pick the longest candidate <= 65
+        if len(base_kw) + len(" | Jaarvis") > 65:
+            return f"{_truncate_at_word_boundary(base_kw, 65 - len(' | Jaarvis'))} | Jaarvis"
         for cand in candidates:
             if len(cand) <= 65:
                 return cand
-        return f"{t_kw} Case Study | Jaarvis Technologies"[:65]
+        return f"{base_kw} | Jaarvis Case Study"[:65]
 
-    elif pname:
-        t_pname = pname.title()
-        candidates = [
-            f"{t_pname} | Jaarvis Case Study",
-            f"{t_pname} | Jaarvis Technologies Case Study",
-            f"{t_pname}: Enterprise Delivery | Jaarvis Case Study",
-            f"Case Study: {t_pname} | Jaarvis",
-        ]
-        for cand in candidates:
-            if 50 <= len(cand) <= 65:
-                return cand
-
-        avail = 65 - len(" | Jaarvis Case Study")
-        return f"{_truncate_at_word_boundary(t_pname, avail)} | Jaarvis Case Study"
-
-    elif cname:
-        cand = f"{cname} Software Transformation | Jaarvis Case Study"
-        if 50 <= len(cand) <= 65:
+    if cname:
+        cand = f"{cname} Software Delivery | Jaarvis Case Study"
+        if len(cand) <= 65:
             return cand
-        avail = 65 - len(" Software Transformation | Jaarvis Case Study")
-        if avail > 10:
-            return f"{_truncate_at_word_boundary(cname, avail)} Software Transformation | Jaarvis Case Study"
-        return "Custom Software Delivery & Transformation | Jaarvis Case Study"
-
     return "Custom Software Delivery & Transformation | Jaarvis Case Study"
 
 
-def _build_meta_description(primary_kw: str, client: str, industry: str, result_metric: str) -> str:
-    """Generate SEO meta description strictly between 130 and 155 characters without truncating words."""
-    kw = _clean_str(primary_kw).lower()
+def _build_meta_description(
+    primary_kw: str,
+    client: str,
+    industry: str,
+    outcome: str,
+    secondary_kw: str = "",
+) -> str:
+    """Generate clean fallback SEO meta description between 130 and 155 characters."""
+    kw = _smart_kw_prose(_clean_str(primary_kw))
+    sec = _smart_kw_prose(_clean_str(secondary_kw))
     cl = _clean_str(client)
     ind = _clean_str(industry)
-    res = _clean_str(result_metric)
+    res = _clean_str(outcome)
 
     if not cl or cl.lower() in {"client", "none", "n/a", "null"}:
         cl = "an Australian organisation"
@@ -332,82 +346,85 @@ def _build_meta_description(primary_kw: str, client: str, industry: str, result_
         cl = "a leading organisation"
     elif len(cl) > 45:
         parts = re.split(r"\s+(?:with|which|that|having)\s+|,\s*", cl, maxsplit=1)
-        if parts and len(parts[0]) >= 15:
-            cl = parts[0].strip()
-        else:
-            cl = _truncate_at_word_boundary(cl, 42)
+        cl = parts[0].strip() if parts and len(parts[0]) >= 15 else _truncate_at_word_boundary(cl, 42)
 
-    closers = [
-        ". Read the verified Australian case study.", # 42 chars
-        ". Honest advice, vendor-neutral delivery.",  # 41 chars
-        ". Built with vendor-neutral advice.",        # 35 chars
-        ". Read the verified case study.",            # 31 chars
-        ". Honest advice, built to last.",            # 31 chars
-        ". Read the full case study.",                # 27 chars
-        ". Vendor-neutral delivery.",                 # 26 chars
-    ]
-
-    main_options = []
     if kw:
-        if res and kw not in res.lower():
-            main_options.append(f"How Jaarvis Technologies delivered {kw} for {cl}, achieving {res}")
-            main_options.append(f"How Jaarvis delivered {kw} for {cl}, achieving {res}")
-            main_options.append(f"How Jaarvis Technologies delivered {kw} for {cl}")
-            main_options.append(f"How Jaarvis delivered {kw} for {cl}")
-        elif ind:
-            main_options.append(f"How Jaarvis Technologies delivered {kw} for {cl} to solve {ind} challenges")
-            main_options.append(f"How Jaarvis delivered {kw} for {cl} to solve {ind} bottlenecks")
-            main_options.append(f"How Jaarvis Technologies delivered {kw} for {cl}")
-            main_options.append(f"How Jaarvis delivered {kw} for {cl}")
-        else:
-            main_options.append(f"How Jaarvis Technologies delivered {kw} for {cl} through custom software engineering")
-            main_options.append(f"How Jaarvis delivered {kw} for {cl} with custom software delivery")
-            main_options.append(f"How Jaarvis Technologies delivered {kw} for {cl}")
-            main_options.append(f"How Jaarvis delivered {kw} for {cl}")
+        mains = [
+            *(
+                [
+                    f"How Jaarvis Technologies delivered {kw} for {cl} with {sec}, achieving {res}",
+                    f"How Jaarvis delivered {kw} for {cl} with {sec}, achieving {res}",
+                ]
+                if res and sec and sec.lower() not in kw.lower() and kw.lower() not in res.lower()
+                else []
+            ),
+            *(
+                [
+                    f"How Jaarvis Technologies delivered {kw} for {cl}, achieving {res}",
+                    f"How Jaarvis delivered {kw} for {cl}, achieving {res}",
+                ]
+                if res and kw.lower() not in res.lower()
+                else []
+            ),
+            *(
+                [
+                    f"How Jaarvis Technologies delivered {kw} and {sec} for {cl} to improve operations",
+                    f"How Jaarvis delivered {kw} and {sec} for {cl} across {ind or 'core'} workflows",
+                ]
+                if sec and sec.lower() not in kw.lower()
+                else []
+            ),
+            *(
+                [f"How Jaarvis Technologies delivered {kw} for {cl} to solve {ind} bottlenecks"]
+                if ind
+                else []
+            ),
+            f"How Jaarvis Technologies delivered {kw} for {cl} through custom engineering",
+            f"How Jaarvis delivered {kw} for {cl}",
+        ]
     elif res:
-        main_options.append(f"How Jaarvis Technologies helped {cl} achieve {res}")
-        main_options.append(f"How Jaarvis helped {cl} achieve {res}")
-        main_options.append(f"How Jaarvis Technologies delivered custom software for {cl}")
+        mains = [
+            f"How Jaarvis Technologies helped {cl} achieve {res} through custom software",
+            f"How Jaarvis helped {cl} achieve {res}",
+        ]
     else:
-        main_options.append(f"How Jaarvis Technologies helped {cl} solve {ind or 'operational'} challenges through custom software delivery")
-        main_options.append(f"How Jaarvis delivered custom software solutions for {cl} to streamline operations")
-        main_options.append(f"How Jaarvis Technologies delivered custom software solutions for {cl}")
+        mains = [
+            f"How Jaarvis Technologies helped {cl} streamline {ind or 'operational'} workflows with custom software",
+            f"How Jaarvis delivered custom software solutions for {cl}",
+        ]
 
-    for main in main_options:
+    closers = (
+        ". Read the verified Australian case study.",
+        ". Read the verified case study.",
+        ". Honest advice, built to last.",
+        ". Read the full case study.",
+        ".",
+    )
+    for main in mains:
         for closer in closers:
-            cand = f"{main}{closer}"
+            cand = f"{main}{closer}".replace("..", ".")
             if 130 <= len(cand) <= 155:
                 return cand
 
-    for closer in closers:
+    for closer in closers[:-1]:
         avail = 155 - len(closer)
-        for main in main_options:
-            trimmed = _truncate_at_word_boundary(main, avail)
-            cand = f"{trimmed}{closer}"
+        for main in mains:
+            cand = f"{_truncate_at_word_boundary(main, avail)}{closer}".replace("..", ".")
             if 130 <= len(cand) <= 155:
                 return cand
 
-    for closer in closers:
-        avail = 155 - len(closer)
-        trimmed = _truncate_at_word_boundary(main_options[0], avail)
-        cand = f"{trimmed}{closer}"
-        if len(cand) < 130:
-            padded = f"{trimmed}. Delivering verified business impact{closer}"
-            if 130 <= len(padded) <= 155:
-                return padded
-
-    return cand
+    trimmed = _truncate_at_word_boundary(mains[0], 155 - len(closers[2]))
+    padded = f"{trimmed}. Delivering verified impact{closers[2]}".replace("..", ".")
+    if 130 <= len(padded) <= 155:
+        return padded
+    return f"{_truncate_at_word_boundary(mains[0], 154)}.".replace("..", ".")
 
 
 def generate_seo_metadata(
     project_data: dict,
     seo_config: dict,
 ) -> dict:
-    """Generate SEO metadata deterministically where possible.
-
-    Returns title tag, meta description, URL slug, heading structure,
-    internal links, and schema markup.
-    """
+    """Generate baseline SEO metadata deterministically (title, meta, slug, links, schema)."""
     primary_kw = _clean_str(seo_config.get("primary_keyword"))
     if not primary_kw and project_data.get("seo_keywords"):
         kws = _clean_keyword_list(project_data.get("seo_keywords"))
@@ -427,30 +444,27 @@ def generate_seo_metadata(
     client = _clean_str(project_data.get("client_name"))
     industry = _clean_str(project_data.get("client_industry"))
     project_name = _clean_str(project_data.get("project_name"))
-    result_highlight = _extract_clean_metric(project_data.get("results_quantitative"))
+    outcome = (
+        _extract_clean_metric(project_data.get("results_quantitative"))
+        or _extract_clean_metric(project_data.get("results_qualitative"))
+    )
 
-    # Generate clean SEO Title (50–65 chars, complete strings, no cut words)
     title_tag = _build_seo_title(primary_kw, project_name, client)
+    meta_desc = _build_meta_description(
+        primary_kw,
+        client,
+        industry,
+        outcome,
+        secondary_kw=secondary_kws[0] if secondary_kws else "",
+    )
 
-    # Generate clean Meta Description (130–155 chars, complete sentences, no cut words)
-    meta_desc = _build_meta_description(primary_kw, client, industry, result_highlight)
-
-    # URL slug
     slug_base = primary_kw or f"{client} {industry}".strip() or project_name or "case-study"
-    slug = re.sub(r"[^a-z0-9]+", "-", slug_base.lower()).strip("-")
-    if not slug:
-        slug = "case-study"
+    slug = re.sub(r"[^a-z0-9]+", "-", slug_base.lower()).strip("-") or "case-study"
     url_slug = f"/case-study/{slug}/"
 
-    # Internal links — match solution and tech stack to service pages
     internal_links = _suggest_internal_links(project_data)
-
-    # Schema markup
     schema = _generate_schema(title_tag, meta_desc, primary_kw)
-
-    # Clean H1 text based on title tag without brand suffix
     h1_topic = re.sub(r"\s*\|\s*Jaarvis.*$", "", title_tag, flags=re.IGNORECASE).strip()
-    h1 = f"Case Study: {h1_topic}"
 
     return {
         "title_tag": title_tag,
@@ -458,15 +472,94 @@ def generate_seo_metadata(
         "url_slug": url_slug,
         "primary_keyword": primary_kw,
         "secondary_keywords": secondary_kws,
-        "h1": h1,
+        "h1": f"Case Study: {h1_topic}",
         "internal_links": internal_links,
         "canonical_url": f"https://jaarvis.com.au{url_slug}",
         "schema_markup": schema,
-        "char_count": {
-            "title": len(title_tag),
-            "meta": len(meta_desc),
-        },
+        "char_count": {"title": len(title_tag), "meta": len(meta_desc)},
     }
+
+
+def _norm_meta_phrase(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", (text or "").lower().replace("-", " ")).split())
+
+
+async def generate_seo_metadata_smart(
+    project_data: dict,
+    seo_config: dict,
+) -> dict:
+    """Generate natural, SEO-optimised title & meta via LLM with strict length/grounding fallback."""
+    meta = generate_seo_metadata(project_data, seo_config)
+    primary_kw = meta["primary_keyword"]
+    sec_kws = meta["secondary_keywords"]
+
+    facts = {
+        k: v
+        for k, v in (project_data or {}).items()
+        if not k.startswith("_") and v is not None and str(v).strip().lower() not in {"__declined__", "none", "n/a"}
+    }
+    schema = """
+{
+  "title_tag": "50-65 chars SEO title containing primary keyword early and Jaarvis brand",
+  "meta_description": "130-155 chars outcome-oriented meta description ending with a period"
+}
+"""
+    prompt = f"""Write an SEO Title Tag and Meta Description for a Jaarvis Technologies B2B case study.
+
+Approved Project Facts:
+{json.dumps(facts, indent=2)}
+
+SEO Targets:
+- Primary keyword: {primary_kw or 'none'}
+- Secondary keywords: {', '.join(sec_kws) if sec_kws else 'none'}
+
+Strict Rules:
+1. title_tag MUST be 50-65 characters long, preserve uppercase acronyms (AI, SaaS, ERP, CRM, RAG, API), include the primary keyword near the beginning (first 25 chars if possible), and include 'Jaarvis' (e.g. '| Jaarvis' or '| Jaarvis Case Study').
+2. meta_description MUST be 130-155 characters long, end with a period, use an active outcome verb (delivered, automated, reduced, improved, built, optimised, engineered), include the primary keyword, naturally weave in the first secondary keyword if present, and reflect real outcomes from Approved Project Facts without inventing numbers or unstated claims.
+3. Use Australian English and plain language (no hype buzzwords)."""
+
+    try:
+        res = await llm_client.structured_extraction(
+            prompt=prompt,
+            schema_description=schema,
+            temperature=0.2,
+            max_tokens=350,
+        )
+    except Exception as exc:
+        logger.warning("Smart SEO metadata generation failed; using deterministic fallback: %s", exc)
+        return meta
+
+    if not isinstance(res, dict) or not res:
+        return meta
+
+    norm_pk = _norm_meta_phrase(primary_kw)
+
+    cand_title = str(res.get("title_tag") or "").strip()
+    if (
+        50 <= len(cand_title) <= 65
+        and "jaarvis" in cand_title.lower()
+        and not any(ch in cand_title for ch in "[]")
+        and (not norm_pk or norm_pk in _norm_meta_phrase(cand_title))
+    ):
+        meta["title_tag"] = cand_title
+        h1_topic = re.sub(r"\s*\|\s*Jaarvis.*$", "", cand_title, flags=re.IGNORECASE).strip()
+        meta["h1"] = f"Case Study: {h1_topic}"
+
+    cand_meta = str(res.get("meta_description") or "").strip()
+    if (
+        130 <= len(cand_meta) <= 155
+        and cand_meta.endswith(".")
+        and ".." not in cand_meta
+        and ",." not in cand_meta
+        and not any(ch in cand_meta for ch in "[]")
+        and (not norm_pk or norm_pk in _norm_meta_phrase(cand_meta))
+        and any(v in cand_meta.lower() for v in _META_OUTCOME_VERBS)
+    ):
+        meta["meta_description"] = cand_meta
+
+    meta["schema_markup"] = _generate_schema(meta["title_tag"], meta["meta_description"], primary_kw)
+    meta["char_count"] = {"title": len(meta["title_tag"]), "meta": len(meta["meta_description"])}
+    return meta
 
 
 def apply_audit_recommendations(

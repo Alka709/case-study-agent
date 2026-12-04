@@ -21,7 +21,7 @@ from typing import Any, Optional
 from app.services import llm_client
 from app.services.interview_state import INTERVIEW_TOPICS, OPTIONAL_TOPICS
 from app.services.llm_client import chat_completion
-from app.services.seo.seo_service import generate_seo_metadata
+from app.services.seo.seo_service import generate_seo_metadata_smart
 from app.services.validation import (
     classify_input_depth,
     collect_deterministic_grounding_issues,
@@ -49,8 +49,8 @@ async def generate_case_study(
             "word_count": int,
         }
     """
-    # Build SEO metadata
-    seo_metadata = generate_seo_metadata(project_data, seo_config)
+    # Build SEO metadata (LLM-crafted with deterministic length/keyword guard & fallback)
+    seo_metadata = await generate_seo_metadata_smart(project_data, seo_config)
 
     # Build generation prompt
     system_suffix = _build_generation_prompt(project_data, seo_metadata, custom_template=custom_template)
@@ -118,7 +118,7 @@ async def revise_case_study(
 
     Does not restart the interview — works on the existing content only.
     """
-    seo_metadata = generate_seo_metadata(project_data, seo_config)
+    seo_metadata = await generate_seo_metadata_smart(project_data, seo_config)
     if existing_metadata:
         # Preserve user custom overrides while adopting enhanced titles/meta if targeted
         for k, v in existing_metadata.items():

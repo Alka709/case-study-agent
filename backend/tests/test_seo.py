@@ -190,3 +190,71 @@ def test_clean_keyword_list_strips_leading_conjunctions():
         "Custom Software Development Australia",
     ]
 
+
+def test_metadata_preserves_acronyms_and_uses_qualitative_outcomes():
+    """Fallback metadata preserves uppercase acronyms (AI, SaaS) and includes qualitative outcomes."""
+    project = _make_project(
+        client_name="an Australian SaaS company",
+        client_industry="Software and technology",
+        results_qualitative="faster response times and reduced manual workload",
+    )
+    meta = generate_seo_metadata(
+        project,
+        {
+            "primary_keyword": "ai-powered customer support",
+            "secondary_keywords": ["AI solutions Australia"],
+        },
+    )
+    assert "AI-Powered" in meta["title_tag"]
+    assert "Ai-Powered" not in meta["title_tag"]
+    assert "AI-powered" in meta["meta_description"] or "AI solutions" in meta["meta_description"]
+    assert 50 <= len(meta["title_tag"]) <= 65
+    assert 130 <= len(meta["meta_description"]) <= 155
+
+
+@pytest.mark.asyncio
+async def test_generate_seo_metadata_smart_accepts_valid_llm_output_and_guards_bad_output():
+    """Smart SEO metadata accepts compliant LLM title/meta and falls back when constraints fail."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.seo.seo_service import generate_seo_metadata_smart
+
+    project = _make_project(
+        client_name="an Australian SaaS company",
+        client_industry="Software",
+        results_qualitative="improved support team efficiency",
+    )
+    seo_cfg = {
+        "primary_keyword": "AI Customer Support Automation",
+        "secondary_keywords": ["AI Solutions Australia"],
+    }
+
+    valid_title = "AI Customer Support Automation for AU SaaS | Jaarvis"
+    valid_meta = (
+        "How Jaarvis delivered AI customer support automation and AI Solutions Australia "
+        "to improve team efficiency for an Australian SaaS company."
+    )
+    assert 50 <= len(valid_title) <= 65
+    assert 130 <= len(valid_meta) <= 155
+
+    with patch(
+        "app.services.llm_client.structured_extraction",
+        new_callable=AsyncMock,
+        return_value={"title_tag": valid_title, "meta_description": valid_meta},
+    ):
+        smart = await generate_seo_metadata_smart(project, seo_cfg)
+
+    assert smart["title_tag"] == valid_title
+    assert smart["meta_description"] == valid_meta
+    assert smart["schema_markup"]["headline"] == valid_title
+
+    with patch(
+        "app.services.llm_client.structured_extraction",
+        new_callable=AsyncMock,
+        return_value={"title_tag": "Too short", "meta_description": "Missing keyword and short."},
+    ):
+        fallback = await generate_seo_metadata_smart(project, seo_cfg)
+
+    assert 50 <= len(fallback["title_tag"]) <= 65
+    assert "Jaarvis" in fallback["title_tag"]
+    assert 130 <= len(fallback["meta_description"]) <= 155
+

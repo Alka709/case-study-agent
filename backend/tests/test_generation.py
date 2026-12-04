@@ -307,7 +307,7 @@ async def test_post_generation_grounding_pass_fixes_and_guards_truncation():
     ):
         res = await generate_case_study(project, seo_cfg, [])
 
-    mock_critic.assert_awaited_once()
+    assert mock_critic.await_count == 2
     assert mock_chat.await_count == 2
     assert "Melbourne Freight Co" in res["content"]
 
