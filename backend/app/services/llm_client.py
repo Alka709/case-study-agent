@@ -89,6 +89,7 @@ async def chat_completion(
     system_suffix: str = "",
     temperature: float = 0.3,
     max_tokens: int = 2000,
+    prompt_mode: str = "full",
 ) -> str:
     """Run a chat completion with the Jaarvis system prompt prepended.
 
@@ -97,12 +98,13 @@ async def chat_completion(
         system_suffix: Extra instructions appended to the base system prompt.
         temperature:   Sampling temperature.
         max_tokens:    Maximum response tokens.
+        prompt_mode:   Skill prompt scope ('full', 'interview', or 'draft').
 
     Returns:
         The assistant reply as a plain string.
     """
     bundle = get_skill_bundle()
-    base_system = bundle.build_system_prompt()
+    base_system = bundle.build_system_prompt(mode=prompt_mode)
     system_prompt = f"{base_system}\n\n---\n\n{system_suffix}" if system_suffix else base_system
 
     # Gemini's OpenAI-compatible endpoint maps system messages to system_instruction
@@ -135,6 +137,7 @@ async def structured_extraction(
     prompt: str,
     schema_description: str,
     temperature: float = 0.1,
+    max_tokens: int = 1500,
 ) -> dict:
     """Extract structured data from a prompt and return it as a dict.
 
@@ -161,7 +164,7 @@ async def structured_extraction(
             model=_active_model(),
             messages=messages,
             temperature=temperature,
-            max_tokens=1500,
+            max_tokens=max_tokens,
         )
     except (RateLimitError, APITimeoutError, APIError) as exc:
         logger.error("Structured extraction LLM call failed: %s", exc)

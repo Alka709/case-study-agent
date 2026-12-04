@@ -323,3 +323,75 @@ def test_supporting_materials_asks_for_additional_draft_content_not_uploads():
     assert "additional content" in fallback
     assert "upload" not in fallback
     assert "diagrams" not in fallback
+
+
+@pytest.mark.asyncio
+async def test_optional_topic_declarative_decline_advances_instead_of_looping():
+    """Conversational negative reply on an asked optional topic marks it declined and advances."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.interview_engine import InterviewEngine
+
+    engine = InterviewEngine()
+    data = default_project_data()
+    progress = default_interview_progress()
+    mandatory = [t for t in INTERVIEW_TOPICS if t not in OPTIONAL_TOPICS]
+    for topic in mandatory:
+        InterviewStateManager.set_field(data, topic, f"val for {topic}")
+        InterviewStateManager.mark_topic(progress, topic, TopicState.COMPLETED)
+
+    InterviewStateManager.mark_topic(progress, "discovery_advice", TopicState.ASKED)
+
+    with (
+        patch(
+            "app.services.interview_engine.extract_information",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "app.services.interview_engine.chat_completion",
+            new_callable=AsyncMock,
+            return_value="Were any alternative platforms considered?",
+        ),
+    ):
+        out = await engine.process_message(
+            user_message="Focused purely on the delivery of the agreed solution.",
+            project_data=data,
+            interview_progress=progress,
+            conversation_history=[],
+            last_question="Did Jaarvis provide upfront discovery advice or focus purely on delivery?",
+            last_topic="discovery_advice",
+            workflow_state="interviewing",
+        )
+
+    assert progress["topic_states"]["discovery_advice"] == TopicState.DECLINED.value
+    assert out["last_topic"] == "alternatives_considered"
+
+
+@pytest.mark.asyncio
+async def test_interview_blocks_markdown_checkpoint_leak_structurally():
+    """Any Markdown-headed Evidence Checkpoint leaked during Phase 1 is caught and replaced."""
+    from unittest.mock import AsyncMock, patch
+    from app.services.interview_engine import InterviewEngine
+
+    engine = InterviewEngine()
+    data = default_project_data()
+    leaked_checkpoint = (
+        "Understood.\n\n### Evidence Checkpoint & Confirmation\n\n"
+        "#### 1. Project Overview\n* Project: Trial"
+    )
+    with patch(
+        "app.services.interview_engine.chat_completion",
+        new_callable=AsyncMock,
+        return_value=leaked_checkpoint,
+    ):
+        reply = await engine._generate_question(
+            next_topic="alternatives_considered",
+            updated_fields=[],
+            user_message="Focused purely on delivery.",
+            project_data=data,
+            conversation_history=[],
+        )
+
+    assert "Evidence Checkpoint" not in reply
+    assert "###" not in reply
+    assert "alternative" in reply.lower()

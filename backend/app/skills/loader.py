@@ -28,17 +28,43 @@ class SkillBundle:
     image_brief_guide: str
     missing_files: list[str]
 
-    def build_system_prompt(self) -> str:
-        """Assemble the full LLM system prompt from skill + references."""
-        sections = [
-            ("# SKILL INSTRUCTIONS", self.skill_md),
-            ("# BRAND CONTEXT", self.brand_context),
-            ("# BRAND MESSAGING", self.brand_messaging),
-            ("# BRAND VOICE GUIDE", self.brand_voice),
-            ("# CASE STUDY TEMPLATE", self.case_study_template),
-            ("# SEO & AUDIT INTEGRATION GUIDELINES", self.seo_audit_integration),
-            ("# VISUAL ASSET & IMAGE BRIEFING GUIDELINES", self.image_brief_guide),
-        ]
+    def build_system_prompt(self, mode: str = "full") -> str:
+        """Assemble the LLM system prompt from skill + references.
+
+        Args:
+            mode:
+              - "full": all 7 skill & reference sections (default, backward compatible).
+              - "interview": core mission/voice + Phase 1 interview rules only.
+              - "draft": brand context, messaging, voice, and case study template only
+                (excludes interview/checkpoint rules, JSON-LD audit notes, and image briefs
+                handled deterministically in Python).
+        """
+        if mode == "interview":
+            interview_skill = self.skill_md.split("### Phase 2:")[0].strip() if self.skill_md else ""
+            if "### Phase 1:" in interview_skill:
+                interview_skill = "### Phase 1: " + interview_skill.split("### Phase 1:", 1)[1].strip()
+            sections = [
+                ("# SKILL INSTRUCTIONS", interview_skill),
+                ("# BRAND CONTEXT", self.brand_context),
+                ("# BRAND VOICE GUIDE", self.brand_voice),
+            ]
+        elif mode == "draft":
+            sections = [
+                ("# BRAND CONTEXT", self.brand_context),
+                ("# BRAND MESSAGING", self.brand_messaging),
+                ("# BRAND VOICE GUIDE", self.brand_voice),
+                ("# CASE STUDY TEMPLATE", self.case_study_template),
+            ]
+        else:
+            sections = [
+                ("# SKILL INSTRUCTIONS", self.skill_md),
+                ("# BRAND CONTEXT", self.brand_context),
+                ("# BRAND MESSAGING", self.brand_messaging),
+                ("# BRAND VOICE GUIDE", self.brand_voice),
+                ("# CASE STUDY TEMPLATE", self.case_study_template),
+                ("# SEO & AUDIT INTEGRATION GUIDELINES", self.seo_audit_integration),
+                ("# VISUAL ASSET & IMAGE BRIEFING GUIDELINES", self.image_brief_guide),
+            ]
         parts: list[str] = []
         for heading, content in sections:
             if content:

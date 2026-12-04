@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 FIELD_SCHEMA = """
 Return a JSON object with any of these fields that can be extracted from the user message.
 Only include fields where information was clearly provided or the user indicated N/A / decline.
-For declined/N/A fields, set the value to "__declined__".
+For declined/N/A fields—including indirect or conversational negative answers to the previous question (e.g., "focused purely on delivery" for discovery_advice, "didn't evaluate others" for alternatives_considered, or "no quotes available" for client_feedback)—set the value to "__declined__".
 Do NOT invent or assume values not stated.
 
 Special rule for project_name: If the previous question asked for the working name or title of the

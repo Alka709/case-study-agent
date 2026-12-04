@@ -188,3 +188,33 @@ def test_full_validation_clean_draft():
     result = validate_case_study(draft, seo)
     # Should have no errors; may have some warnings
     assert result.errors == []
+
+
+def test_validation_with_project_data_flags_omitted_metric_and_allows_confirmed_roi():
+    """Validation warns on omitted project_data metrics without false-flagging confirmed ROI."""
+    draft = _make_draft(
+        "# Custom Software Delivery | Jaarvis Case Study\n\n"
+        "## Executive Summary\n\n"
+        "Jaarvis Technologies helped Melbourne Logistics Co deliver 4X ROI across operations.\n\n"
+        "## The Challenge\n\n"
+        "The client managed all logistics operations through spreadsheets.\n\n"
+        "## The Solution\n\n"
+        "Jaarvis built a custom Python and PostgreSQL system.\n\n"
+        "## Results\n\n"
+        "The client achieved 4X ROI and faster turnaround times.\n\n"
+        "## Next Steps\n\n"
+        "Have a similar problem to solve? Talk to us."
+        + " Logistics automation." * 50
+    )
+    seo = _make_seo(
+        primary_kw="custom software melbourne",
+        title="Custom Software Melbourne | Jaarvis Case Study",
+        meta="How Jaarvis helped a Melbourne logistics firm build custom software and deliver 4X ROI.",
+    )
+    project_data = {
+        "results_quantitative": "36% cost reduction and 4X ROI",
+        "_evidence": {"results_quantitative": "user_confirmed"},
+    }
+    result = validate_case_study(draft, seo, project_data=project_data)
+    assert any("36%" in w for w in result.warnings)
+    assert not any("[CONFIRM]" in w and "4X" in w for w in result.warnings)

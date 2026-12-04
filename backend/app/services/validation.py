@@ -64,12 +64,17 @@ class ValidationResult:
         self.valid = False
 
 
-def validate_case_study(draft: dict, seo_metadata: dict) -> ValidationResult:
+def validate_case_study(
+    draft: dict,
+    seo_metadata: dict,
+    project_data: Optional[dict] = None,
+) -> ValidationResult:
     """Run all deterministic validation checks on the generated draft.
 
     Args:
         draft: The generated case study dict with 'content' key.
         seo_metadata: Generated SEO metadata dict.
+        project_data: Optional structured project data for cross-checking claims/metrics.
 
     Returns:
         ValidationResult with warnings, errors, and specific issue lists.
@@ -87,8 +92,8 @@ def validate_case_study(draft: dict, seo_metadata: dict) -> ValidationResult:
     # Unconfirmed claims
     _check_confirm_tags(content, result)
 
-    # Fabrication guards
-    _check_fabrication_risk(draft, result)
+    # Fabrication & fidelity guards
+    _check_fabrication_risk(draft, result, project_data=project_data)
 
     # SEO metadata
     _check_seo_metadata(seo_metadata, result)
@@ -136,15 +141,63 @@ def _check_confirm_tags(content: str, result: ValidationResult) -> None:
         )
 
 
-def _check_fabrication_risk(draft: dict, result: ValidationResult) -> None:
-    """Check for patterns that suggest fabricated data."""
-    content = draft.get("content", "")
+def find_missing_quantitative_metrics(content: str, project_data: Optional[dict]) -> list[str]:
+    """Return numeric figures (e.g. '36%', '4X') stated in results_quantitative that are absent from content."""
+    if not project_data:
+        return []
+    raw = project_data.get("results_quantitative")
+    if not raw or str(raw).strip().lower() in {"__declined__", "none", "n/a", "no"}:
+        return []
+    raw_str = str(raw)
+    # Match percentages, multipliers (4X), or numbers with units
+    tokens = re.findall(r"\b\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?[xX]\b", raw_str)
+    content_lower = content.lower()
+    missing: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        t_low = tok.lower()
+        if t_low not in seen and t_low not in content_lower:
+            seen.add(t_low)
+            missing.append(tok)
+    return missing
 
-    # Look for suspiciously round ROI numbers without [CONFIRM]
-    roi_patterns = re.findall(r"\b\d+[xX]\s*ROI\b", content)
-    for pattern in roi_patterns:
-        if "[CONFIRM]" not in content[max(0, content.find(pattern) - 20):content.find(pattern) + 50]:
-            result.add_warning(f"ROI claim '{pattern}' should be verified and tagged [CONFIRM] if unconfirmed.")
+
+def collect_deterministic_grounding_issues(
+    content: str,
+    project_data: Optional[dict] = None,
+) -> list[str]:
+    """Collect deterministic grounding, brand, and spelling issues for post-generation review."""
+    tmp = ValidationResult()
+    _check_banned_words(content, tmp)
+    _check_australian_english(content, tmp)
+    _check_fabrication_risk({"content": content}, tmp, project_data=project_data)
+    return list(tmp.warnings)
+
+
+def _check_fabrication_risk(
+    draft: dict,
+    result: ValidationResult,
+    project_data: Optional[dict] = None,
+) -> None:
+    """Check for patterns that suggest fabricated or omitted data."""
+    content = draft.get("content", "")
+    quant_confirmed = (
+        project_data is not None
+        and project_data.get("_evidence", {}).get("results_quantitative") in {"verified", "user_confirmed"}
+    )
+
+    # Look for suspiciously round ROI numbers without [CONFIRM] (unless confirmed in project_data)
+    if not quant_confirmed:
+        roi_patterns = re.findall(r"\b\d+[xX]\s*ROI\b", content)
+        for pattern in roi_patterns:
+            if "[CONFIRM]" not in content[max(0, content.find(pattern) - 20):content.find(pattern) + 50]:
+                result.add_warning(f"ROI claim '{pattern}' should be verified and tagged [CONFIRM] if unconfirmed.")
+
+    # Check if any quantitative metric from Project Data was silently dropped
+    for missing_metric in find_missing_quantitative_metrics(content, project_data):
+        result.add_warning(
+            f"Reported metric '{missing_metric}' from Project Data is missing in the draft."
+        )
 
     # Testimonial without attribution
     if '"' in content and "CONFIRM with client" not in content:

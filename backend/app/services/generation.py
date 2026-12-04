@@ -18,10 +18,11 @@ import logging
 import re
 from typing import Any, Optional
 
+from app.services import llm_client
 from app.services.interview_state import INTERVIEW_TOPICS, OPTIONAL_TOPICS
 from app.services.llm_client import chat_completion
 from app.services.seo.seo_service import generate_seo_metadata
-from app.services.validation import validate_case_study
+from app.services.validation import collect_deterministic_grounding_issues, validate_case_study
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +64,14 @@ async def generate_case_study(
         system_suffix=system_suffix,
         temperature=0.3,
         max_tokens=8000,
+        prompt_mode="draft",
     )
 
     # Strip any code-fence wrapper the LLM may have added (e.g. ```markdown ... ```)
     content = _strip_code_fences(content)
+
+    # Post-generation grounding, anti-fabrication, and brand compliance pass
+    content = await _verify_and_ground_draft(content, project_data, seo_metadata)
 
     # Ensure [CONFIRM] markers are removed for user-confirmed fields
     content = _clean_confirmed_markers(content, project_data)
@@ -77,9 +82,9 @@ async def generate_case_study(
     # Generate image briefs
     image_briefs = _generate_image_briefs(project_data, primary_kw=seo_metadata.get("primary_keyword"))
 
-    # Run validation
+    # Run final validation
     draft = {"content": content, "sections": sections}
-    validation = validate_case_study(draft, seo_metadata)
+    validation = validate_case_study(draft, seo_metadata, project_data=project_data)
 
     return {
         "content": content,
@@ -146,17 +151,21 @@ Do NOT wrap your response in a code block or any ``` fencing — output the Mark
         system_suffix=system_suffix,
         temperature=0.3,
         max_tokens=8000,
+        prompt_mode="draft",
     )
 
     # Strip any code-fence wrapper the LLM may have added (e.g. ```markdown ... ```)
     content = _strip_code_fences(content)
+
+    # Post-generation grounding, anti-fabrication, and brand compliance pass
+    content = await _verify_and_ground_draft(content, project_data, seo_metadata)
 
     # Ensure [CONFIRM] markers are removed for user-confirmed fields
     content = _clean_confirmed_markers(content, project_data)
 
     sections = _parse_sections(content)
     draft = {"content": content, "sections": sections}
-    validation = validate_case_study(draft, seo_metadata)
+    validation = validate_case_study(draft, seo_metadata, project_data=project_data)
 
     return {
         "content": content,
@@ -235,28 +244,116 @@ def _strip_code_fences(content: str) -> str:
     return content
 
 
-def _build_generation_prompt(
-    project_data: dict,
-    seo_metadata: dict,
-    custom_template: Optional[str] = None,
-) -> str:
-    """Build the detailed generation system suffix."""
-    # Collect available project fields
+def _format_project_facts(project_data: dict) -> str:
+    """Format non-null project fields with evidence status markers."""
     fields = {
         k: v
         for k, v in project_data.items()
         if not k.startswith("_") and v is not None
     }
     evidence = project_data.get("_evidence", {})
-
-    # Format as labelled facts
     fact_lines = []
     for field, value in fields.items():
         ev = evidence.get(field, "unverified")
         marker = " [CONFIRM]" if ev == "unverified" and field not in OPTIONAL_TOPICS else ""
         fact_lines.append(f"- {field.replace('_', ' ').title()}: {value}{marker}")
+    return "\n".join(fact_lines)
 
-    facts = "\n".join(fact_lines)
+
+async def _verify_and_ground_draft(
+    content: str,
+    project_data: dict,
+    seo_metadata: dict,
+) -> str:
+    """Post-generation grounding and compliance pass.
+
+    Compares the generated draft strictly against Project Data and deterministic checks,
+    removing unsupported claims/embellishments, fixing banned words/US spelling, and
+    restoring omitted metrics without altering structure or SEO placements.
+    """
+    if not content or not content.strip():
+        return content
+
+    facts = _format_project_facts(project_data)
+    det_issues = collect_deterministic_grounding_issues(content, project_data=project_data)
+    det_section = (
+        "\nDeterministic Issues Detected (must fix in corrected_content):\n"
+        + "\n".join(f"- {iss}" for iss in det_issues)
+        if det_issues
+        else ""
+    )
+
+    primary_kw = (seo_metadata.get("primary_keyword") or "").strip()
+    sec_kws = seo_metadata.get("secondary_keywords") or []
+
+    schema = """
+{
+  "status": "pass | fixed",
+  "unsupported_claims": ["exact unsupported claim or embellishment found"],
+  "omitted_metrics": ["exact metric or caveat from Project Data that was omitted"],
+  "corrected_content": "full corrected Markdown draft if status is 'fixed', otherwise empty string"
+}
+"""
+
+    prompt = f"""You are a strict fact-checking editor verifying an unpublished Jaarvis Technologies B2B case study draft against the source Project Data.
+
+Source Project Data (ONLY approved facts):
+{facts}
+{det_section}
+
+SEO Elements to Preserve:
+- Primary keyword: {primary_kw or 'none'}
+- Secondary keywords: {', '.join(sec_kws) if sec_kws else 'none'}
+
+Draft to Audit:
+\"\"\"
+{content}
+\"\"\"
+
+Audit Rules:
+1. Check every factual claim, adjective, technology, metric, timeline, delivery claim, and consequence against Source Project Data.
+2. Flag and REMOVE or soften any unstated embellishments (e.g. unstated security claims like 'Secure', unstated architecture like 'external databases', invented methodologies like 'single accountable team' or 'from initial discovery through to production', unstated causes like 'as customer demand grew', or invented At-a-Glance Engagement Model/Timeline values when not in Project Data).
+3. If Tech Stack is absent/None in Project Data, ensure At-a-Glance 'Tech Stack & Tools' says 'Not specified' rather than treating illustrative supporting notes as confirmed tech stack.
+4. Restore any quantitative metrics or clarification caveats from Results Quantitative that were omitted (e.g. missing percentages or ROI figures).
+5. Replace any banned buzzwords (cutting-edge, seamless, seamlessly, revolutionary, game-changing, robust, one-stop shop) with plain language, and fix any US spelling to Australian English.
+6. Preserve all Markdown headings (# H1, ## H2), primary/secondary keywords, natural internal links, and the ## At-a-Glance table structure.
+7. If the draft is already fully grounded and has no deterministic issues, return status="pass" and corrected_content=""."""
+
+    try:
+        res = await llm_client.structured_extraction(
+            prompt=prompt,
+            schema_description=schema,
+            temperature=0.0,
+            max_tokens=6000,
+        )
+    except Exception as exc:
+        logger.warning("Post-generation grounding pass failed; keeping generated draft: %s", exc)
+        return content
+
+    if not isinstance(res, dict):
+        return content
+
+    corrected = res.get("corrected_content")
+    if (
+        isinstance(corrected, str)
+        and corrected.strip()
+        and res.get("status", "").lower() != "pass"
+    ):
+        cleaned = _strip_code_fences(corrected)
+        # Guard against truncated/corrupted rewrites replacing a valid draft
+        if len(cleaned) >= max(200, int(len(content) * 0.45)) and "#" in cleaned:
+            return cleaned
+
+    return content
+
+
+def _build_generation_prompt(
+    project_data: dict,
+    seo_metadata: dict,
+    custom_template: Optional[str] = None,
+) -> str:
+    """Build a focused, low-bloat generation system suffix."""
+    facts = _format_project_facts(project_data)
 
     has_discovery_advice = (
         project_data.get("discovery_advice") is not None
@@ -360,35 +457,21 @@ You are generating a complete, publication-ready case study for Jaarvis Technolo
 {testimonial_instruction}
 {results_instruction}
 
-## Strict Evidence Grounding & Writing Rules
-- STRICT EVIDENCE GROUNDING: Only present explicitly provided or verified information from Project Data as facts.
-- DO NOT INVENT implementation steps, architecture components, integrations, training methodologies, or client workflows.
-  - Do NOT invent specific unstated steps (e.g. 'top 20 queries analysis', 'shadow mode deployment', 'model training on historical data', 'centralised management dashboard', or specific unmentioned databases).
-  - NEVER invent unmentioned data or metric categories (such as 'inventory data' or 'financial metrics'), delivery methodologies, or team framing (such as 'single accountable team' or 'from initial discovery through to production') unless explicitly stated in Project Data.
-  - Only mention the specific technologies and tools explicitly listed in Tech Stack and Solution Description.
-  - If detailed technical steps or sub-features were not provided, keep the Solution description concise and factual. Do NOT pad length by inventing deliverables.
-- NEVER convert qualitative outcomes into quantitative claims. If the user stated 'faster response times' or 'reduced manual effort', keep it qualitative. Do NOT convert it to 'reduced response times from hours to minutes' or invent percentage drops.
-- Where information is missing or unstated, omit the claim or use appropriate placeholders.
-- Use Australian English throughout.
-- Brand voice: formal, composed, direct, plain-spoken. No buzzwords.
-- Avoid: cutting-edge, seamless, seamlessly, revolutionary, game-changing, robust, one-stop shop.
-- Use numerals for statistics.
-- All facts provided in Project Data without a [CONFIRM] tag have been verified and confirmed by the user. Do NOT add [CONFIRM] tags to verified facts, numbers, statistics, or client details.
-- Only tag a claim with [CONFIRM] if it explicitly has [CONFIRM] in the Project Data above (or if client feedback is explicitly marked pending review).
+## Writing, Brand & SEO Rules
+- Ground all facts strictly in Project Data; omit any section whose data is absent.
+- Use Australian English, numerals for statistics, and a formal, calm, plain-spoken tone (no hype buzzwords).
+- Preserve `[CONFIRM]` tags only on items marked `[CONFIRM]` in Project Data (or explicitly pending client feedback).
 {primary_kw_instruction}
 {sec_kw_instruction}
 - Use primary and secondary keywords naturally in plain prose — NEVER bold keywords (**...**) just to highlight them.
-- Embed internal links naturally inside narrative sentences (such as in The Solution & Delivery) — NEVER place links inside parentheses like '(utilising [ERP](...))' and NEVER place links inside the ## At-a-Glance table.
-- Word count: 600–1,200 words. Quality and absolute factual fidelity take strict precedence over length. Do not invent facts to inflate word count.
-- Use Markdown formatting with # H1, ## H2, ### H3.
-- Include a Next Steps CTA at the end.
-- Do NOT fabricate testimonials, metrics, ROI figures, timelines, architecture details, or client names.
+- Embed internal links naturally inside narrative sentences (such as in The Solution & Delivery) — NEVER place links inside parentheses and NEVER place links inside the ## At-a-Glance table.
+- Target 600–1,200 words (never invent details to inflate word count), using `# H1`, `## H2`, `### H3`, and a Next Steps CTA at the end.
 
 ## Output Format
 Generate the full case study using Markdown headings and body text, starting directly with the # H1 heading followed immediately by ## Executive Summary.
 Do NOT wrap your response in a code block or any ``` fencing — output the Markdown directly.
 Do not include the SEO metadata block in the main content — that is separate.
-{"Place ## At-a-Glance as a Markdown table at the end after ## Next Steps using the sidebar dimensions. Use the exact Client descriptor from Project Data, and ONLY include Engagement Model or Timeline rows if explicitly stated in Project Data (otherwise omit those rows or write 'Not specified' — never invent values)." if not custom_template else ""}
+{"Place ## At-a-Glance as a Markdown table at the end after ## Next Steps using the sidebar dimensions. Use the exact Client descriptor from Project Data, and ONLY include Engagement Model or Timeline rows if explicitly stated in Project Data (otherwise omit those rows or write 'Not specified')." if not custom_template else ""}
 """
 
 

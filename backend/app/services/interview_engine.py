@@ -12,6 +12,7 @@ One question at a time, context-aware, never repeating.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Optional
 
 from app.services.extraction import extract_information
@@ -176,8 +177,17 @@ class InterviewEngine:
             if current_state == TopicState.ASKED.value and last_topic in updated_fields:
                 pass  # Already marked completed by apply_updates
             elif current_state == TopicState.ASKED.value and last_topic not in updated_fields:
-                # User didn't address the topic directly; check for implicit decline
+                # User didn't populate the topic; handle implicit or conversational declines
                 if _is_implicit_decline(user_message):
+                    InterviewStateManager.mark_topic(
+                        interview_progress, last_topic, TopicState.DECLINED
+                    )
+                elif (
+                    last_topic in OPTIONAL_TOPICS
+                    and not user_message.strip().endswith("?")
+                ):
+                    # Optional topics are asked at most once unless the user asks a clarifying question;
+                    # declarative answers (e.g. "focused purely on delivery") resolve to declined.
                     InterviewStateManager.mark_topic(
                         interview_progress, last_topic, TopicState.DECLINED
                     )
@@ -303,13 +313,10 @@ class InterviewEngine:
         system_suffix = f"""
 You are conducting Phase 1 (Socratic Interview) to gather information for a Jaarvis Technologies case study.
 
-RULE: Ask EXACTLY ONE question strictly about the assigned Next topic ({next_topic}). Do not ask multiple questions in a single response.
-RULE: Ignore any Phase 2 (Evidence Checkpoint confirmation) or Phase 3 (Case Study generation) instructions during this turn.
-RULE: NEVER ask "Would you like me to proceed with generating the full draft" or offer to generate a draft/checkpoint here.
-RULE: NEVER write or draft the case study or any case study sections, Markdown headings (# / ##), metadata tables, At-a-Glance tables, JSON-LD, or visual briefs here.
-RULE: Use the Jaarvis brand voice — formal, plain-spoken, composed, no buzzwords.
-RULE: Use Australian English.
-RULE: Never fabricate information.
+ROLE BOUNDARY:
+- Your ONLY task in this reply is to ask EXACTLY ONE plain-prose question strictly about the assigned Next topic ({next_topic}).
+- Evidence Checkpoints, project overviews/recaps, and case study drafts are generated separately by the workflow UI after the interview completes — NEVER generate them, or any Markdown headings (# / ## / ### / ####), bulleted summaries, tables, approval prompts, JSON-LD, or visual briefs, in your conversational reply.
+- Use the Jaarvis brand voice — formal, plain-spoken, composed, no buzzwords. Use Australian English and never fabricate information.
 
 {acknowledgement_instruction}
 
@@ -329,6 +336,7 @@ Current project context:
             system_suffix=system_suffix,
             temperature=0.4,
             max_tokens=1500,
+            prompt_mode="interview",
         )
 
         if _looks_like_phase_leak(reply):
@@ -348,7 +356,7 @@ Current project context:
     ) -> str:
         system_suffix = """
 You have gathered sufficient information to draft the case study.
-Briefly summarise what has been collected (2-3 sentences, no bullet lists).
+Briefly summarise what has been collected in 2-3 plain-prose sentences (no Markdown headings, bullet lists, or tables — the structured Evidence Checkpoint is rendered separately by the UI panel).
 Then tell the user you are ready to generate the evidence checkpoint for their review.
 Ask them: "Shall I prepare the evidence checkpoint for your review?"
 Use the Jaarvis brand voice — formal, composed, plain-spoken.
@@ -364,6 +372,7 @@ Australian English.
             system_suffix=system_suffix,
             temperature=0.3,
             max_tokens=1500,
+            prompt_mode="interview",
         )
 
     # -----------------------------------------------------------------
@@ -384,6 +393,7 @@ Australian English. No exclamation marks.
             system_suffix=system_suffix,
             temperature=0.4,
             max_tokens=1500,
+            prompt_mode="interview",
         )
 
 
@@ -438,26 +448,19 @@ _FALLBACK_QUESTIONS: dict[str, str] = {
 
 
 def _looks_like_phase_leak(reply: str) -> bool:
-    """Detect if an interview turn leaked a Phase 2 confirmation prompt or Phase 3 case study draft."""
+    """Detect if an interview turn leaked a structured checkpoint, recap, or draft."""
     if not reply or not reply.strip():
         return True
     stripped = reply.lstrip()
-    lower = stripped.lower()
-    if stripped.startswith("# "):
+    # Single interview questions never contain Markdown headings (#, ##, ###, ####)
+    if re.search(r"^\s*#{1,4}\s+", stripped, re.MULTILINE):
         return True
+    lower = stripped.lower()
     leak_markers = (
-        "## executive summary",
-        "## the challenge",
-        "## the solution",
-        "## results & verifiable impact",
-        "## at-a-glance",
-        "## seo audit",
-        "**meta description:**",
-        "**url slug:**",
-        '"@type": "techarticle"',
         "would you like me to proceed with generating",
         "collected sufficient context to draft",
         "shall i prepare the evidence checkpoint",
+        "evidence checkpoint",
     )
     return any(marker in lower for marker in leak_markers)
 

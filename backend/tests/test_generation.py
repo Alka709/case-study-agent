@@ -254,3 +254,66 @@ async def test_generation_prompt_enforces_omitted_consequences_plain_keywords_an
     assert "OMIT any speculative commercial or growth consequences" in prompt
     assert "NEVER bold keywords (**...**) just to highlight them" in prompt
     assert "ONLY include Engagement Model or Timeline rows if explicitly stated" in prompt
+
+
+async def test_skill_bundle_prompt_modes_reduce_bloat():
+    """Scoped prompt modes omit irrelevant workflow/reference sections."""
+    from app.skills.loader import load_skill
+
+    bundle = load_skill()
+    full_prompt = bundle.build_system_prompt(mode="full")
+    draft_prompt = bundle.build_system_prompt(mode="draft")
+    interview_prompt = bundle.build_system_prompt(mode="interview")
+
+    assert len(draft_prompt) < len(full_prompt)
+    assert len(interview_prompt) < len(full_prompt)
+    assert "### Phase 2" in full_prompt
+    assert "### Phase 2" not in draft_prompt
+    assert "VISUAL ASSET" not in draft_prompt
+    assert "### Phase 2" not in interview_prompt
+    assert "### Phase 3" not in interview_prompt
+    assert "Phase 2:" not in interview_prompt
+    assert "Three-Tier Evidence Classification" not in interview_prompt
+    assert "CASE STUDY TEMPLATE" not in interview_prompt
+
+
+async def test_post_generation_grounding_pass_fixes_and_guards_truncation():
+    """Post-generation grounding pass applies valid repairs and rejects truncated output."""
+    from app.services.generation import generate_case_study
+
+    project = _make_full_project()
+    seo_cfg = {"primary_keyword": "custom logistics software"}
+    fixed_draft = MOCK_DRAFT.replace("Melbourne Logistics Co", "Melbourne Freight Co")
+
+    with (
+        patch(
+            "app.services.generation.chat_completion",
+            new_callable=AsyncMock,
+            return_value=MOCK_DRAFT,
+        ),
+        patch(
+            "app.services.llm_client.structured_extraction",
+            new_callable=AsyncMock,
+            return_value={"status": "fixed", "corrected_content": fixed_draft},
+        ) as mock_ground,
+    ):
+        res = await generate_case_study(project, seo_cfg, [])
+
+    mock_ground.assert_awaited_once()
+    assert "Melbourne Freight Co" in res["content"]
+
+    with (
+        patch(
+            "app.services.generation.chat_completion",
+            new_callable=AsyncMock,
+            return_value=MOCK_DRAFT,
+        ),
+        patch(
+            "app.services.llm_client.structured_extraction",
+            new_callable=AsyncMock,
+            return_value={"status": "fixed", "corrected_content": "Too short"},
+        ),
+    ):
+        res_truncated = await generate_case_study(project, seo_cfg, [])
+
+    assert "Melbourne Logistics Co" in res_truncated["content"]
