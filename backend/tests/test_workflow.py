@@ -155,3 +155,98 @@ async def test_unified_revision_updates_project_data_checkpoint_and_draft(client
         )
     assert chat_res.status_code == 200
     assert chat_res.json()["draft_updated"] is True
+
+
+@pytest.mark.asyncio
+async def test_upload_custom_template_and_regenerate_draft(client, db_session):
+    """Uploading a custom template after generation lets /generate?force=true archive history and regenerate."""
+    from unittest.mock import AsyncMock, patch
+    from app.models.session import CaseStudySession
+    from app.services.interview_state import default_interview_progress, default_project_data
+
+    pd = default_project_data()
+    pd["project_name"] = "Fleet Telemetry"
+    pd["client_name"] = "Pacific Transport"
+    session = CaseStudySession(
+        title="Template Regenerate Test",
+        workflow_state="draft_ready",
+        project_data=pd,
+        interview_progress=default_interview_progress(),
+        checkpoint={"verified": {}, "unverified": {}, "missing": {}, "declined": {}, "seo": {}, "permissions": {}, "clarifications_needed": [], "ready_to_generate": True},
+        checkpoint_confirmed=True,
+        traditional_seo_assessment={"overall_score": 82},
+        draft={
+            "content": "# Fleet Telemetry\n\nOriginal default draft.",
+            "sections": {},
+            "seo_metadata": {"primary_keyword": "fleet telemetry"},
+            "image_briefs": [],
+            "validation": {"valid": True, "warnings": [], "errors": [], "unconfirmed_claims": [], "seo_issues": []},
+            "word_count": 5,
+        },
+    )
+    db_session.add(session)
+    await db_session.commit()
+    await db_session.refresh(session)
+
+    # 1. Default POST /generate without force still short-circuits
+    no_force_res = await client.post(f"/api/v1/sessions/{session.id}/generate")
+    assert no_force_res.status_code == 200
+    assert no_force_res.json()["message"] == "Draft already exists."
+    assert no_force_res.json()["draft"]["content"] == "# Fleet Telemetry\n\nOriginal default draft."
+
+    # 2. Upload a custom template after draft already exists
+    custom_tpl = "# Custom Client Blueprint\n\n## Snapshot\n\n## Architecture\n\n## Outcomes"
+    tpl_res = await client.post(
+        f"/api/v1/sessions/{session.id}/template",
+        json={"template": custom_tpl},
+    )
+    assert tpl_res.status_code == 200
+    assert tpl_res.json()["custom_template"] == custom_tpl
+
+    # 3. Failed regeneration rolls back cleanly without corrupting draft or history
+    with patch(
+        "app.services.session_service.generate_case_study",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("LLM temporary error"),
+    ):
+        err_res = await client.post(f"/api/v1/sessions/{session.id}/generate?force=true")
+    assert err_res.status_code == 500
+    sess_after_err = (await client.get(f"/api/v1/sessions/{session.id}")).json()
+    assert sess_after_err["workflow_state"] == "draft_ready"
+    assert sess_after_err["draft"]["content"] == "# Fleet Telemetry\n\nOriginal default draft."
+    assert not sess_after_err.get("draft_history")
+
+    # 4. Forced regeneration succeeds, uses custom_template, archives prior draft, clears stale SEO score
+    regenerated_draft = {
+        "content": "# Fleet Telemetry\n\n## Snapshot\n\nRegenerated with custom template.",
+        "sections": {"Snapshot": "Regenerated with custom template."},
+        "seo_metadata": {"primary_keyword": "fleet telemetry"},
+        "image_briefs": [],
+        "validation": {"valid": True, "warnings": [], "errors": [], "unconfirmed_claims": [], "seo_issues": []},
+        "word_count": 9,
+    }
+    with patch(
+        "app.services.session_service.generate_case_study",
+        new_callable=AsyncMock,
+        return_value=regenerated_draft,
+    ) as mock_gen:
+        regen_res = await client.post(f"/api/v1/sessions/{session.id}/generate?force=true")
+
+    assert regen_res.status_code == 200
+    assert mock_gen.await_count == 1
+    assert mock_gen.call_args.kwargs["custom_template"] == custom_tpl
+    assert regen_res.json()["draft"]["content"] == regenerated_draft["content"]
+    assert regen_res.json()["workflow_state"] == "draft_ready"
+
+    sess_after_ok = (await client.get(f"/api/v1/sessions/{session.id}")).json()
+    assert sess_after_ok["traditional_seo_assessment"] is None
+    assert len(sess_after_ok["draft_history"]) == 1
+    assert sess_after_ok["draft_history"][0]["action"] == "regenerated"
+    assert sess_after_ok["draft_history"][0]["custom_template_used"] is True
+    assert sess_after_ok["draft_history"][0]["draft"]["content"] == "# Fleet Telemetry\n\nOriginal default draft."
+
+    # 5. Regenerating a finalised session is rejected cleanly
+    session.workflow_state = "finalised"
+    await db_session.commit()
+    fin_res = await client.post(f"/api/v1/sessions/{session.id}/generate?force=true")
+    assert fin_res.status_code == 400

@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db
 from app.services.session_service import SessionService
@@ -25,9 +24,10 @@ class UpdateDraftRequest(BaseModel):
 @router.post("/generate")
 async def generate(
     session_id: str,
+    force: bool = False,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Trigger case study generation.
+    """Trigger case study generation (or regeneration when force=True).
 
     Requires the checkpoint to have been confirmed first.
     """
@@ -42,20 +42,29 @@ async def generate(
             detail="Checkpoint must be confirmed before generating. POST /checkpoint/confirm first.",
         )
 
-    if session.workflow_state == WorkflowState.DRAFT_READY.value and session.draft:
+    if session.workflow_state == WorkflowState.FINALISED.value:
+        raise HTTPException(
+            status_code=400,
+            detail="Case study is already finalised and cannot be regenerated.",
+        )
+
+    if not force and session.workflow_state == WorkflowState.DRAFT_READY.value and session.draft:
         return {
             "message": "Draft already exists.",
             "workflow_state": session.workflow_state,
             "draft": session.draft,
         }
 
+    had_existing_draft = bool(session.draft)
     try:
         draft = await svc.generate(session)
         return {
-            "message": "Case study generated successfully.",
+            "message": "Case study regenerated successfully." if had_existing_draft else "Case study generated successfully.",
             "workflow_state": session.workflow_state,
             "draft": draft,
         }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(
             status_code=500,

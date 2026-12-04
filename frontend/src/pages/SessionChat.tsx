@@ -103,6 +103,8 @@ export default function SessionChat() {
   const [revisionText, setRevisionText] = useState('')
   const [revising, setRevising] = useState(false)
   const [revisionNotice, setRevisionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const [regenerating, setRegenerating] = useState(false)
+  const [regenerateNotice, setRegenerateNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [traditionalSeoAssessment, setTraditionalSeoAssessment] = useState<TraditionalSEOAssessment | null>(null)
   const [pollingGeneration, setPollingGeneration] = useState(false)
 
@@ -285,6 +287,44 @@ export default function SessionChat() {
     }
   }
 
+  const handleTemplateChange = (tpl: string | null) => {
+    setSession((prev) => prev ? { ...prev, custom_template: tpl } : prev)
+    setRegenerateNotice(null)
+  }
+
+  const handleRegenerateDraft = async () => {
+    if (!sessionId || regenerating) return
+    setRegenerating(true)
+    setError(null)
+    setRegenerateNotice(null)
+    try {
+      const res = await api.generate(sessionId, true)
+      setDraft(res.draft)
+      setTraditionalSeoAssessment(res.draft.traditional_seo_assessment ?? null)
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              workflow_state: res.workflow_state as SessionDetail['workflow_state'],
+              draft: res.draft,
+            }
+          : prev,
+      )
+      setRegenerateNotice({
+        type: 'success',
+        text: session?.custom_template
+          ? 'Draft regenerated using your custom template.'
+          : 'Draft regenerated using the default template.',
+      })
+    } catch (err: unknown) {
+      const msg = (err as Error).message || 'Failed to regenerate draft.'
+      setError(msg)
+      setRegenerateNotice({ type: 'error', text: msg })
+    } finally {
+      setRegenerating(false)
+    }
+  }
+
   const workflowState = session?.workflow_state ?? 'interviewing'
   const isGenerating = workflowState === 'generating' || pollingGeneration
   const canShowCheckpoint = ['checkpoint_ready', 'awaiting_confirmation', 'generating', 'draft_ready', 'revision', 'finalised'].includes(workflowState)
@@ -362,9 +402,7 @@ export default function SessionChat() {
               customTemplate={session?.custom_template ?? null}
               onConfirm={handleConfirmCheckpoint}
               sessionId={sessionId!}
-              onTemplateChange={(tpl) => {
-                setSession((prev) => prev ? { ...prev, custom_template: tpl } : prev)
-              }}
+              onTemplateChange={handleTemplateChange}
               onCorrect={(correction) => {
                 // Send correction as a chat message
                 setInput(correction)
@@ -381,9 +419,14 @@ export default function SessionChat() {
               revising={revising}
               revisionNotice={revisionNotice}
               workflowState={workflowState}
+              customTemplate={session?.custom_template ?? null}
+              regenerating={regenerating}
+              regenerateNotice={regenerateNotice}
               onRevisionChange={setRevisionText}
               onRevise={handleRevise}
               onDraftUpdate={(updatedDraft) => setDraft(updatedDraft)}
+              onTemplateChange={handleTemplateChange}
+              onRegenerate={handleRegenerateDraft}
               sessionId={sessionId!}
             />
           )}
@@ -478,6 +521,26 @@ function ChatPanel({
     <div style={styles.chatContainer}>
       {/* Progress bar */}
       <InterviewProgress workflowState={workflowState} />
+
+      {/* Editorial guidance strip */}
+      <div style={styles.chatRecommendation} role="note" aria-label="Interview recommendation">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          style={{ flexShrink: 0, color: 'var(--color-accent)', marginTop: 1 }}
+        >
+          <circle cx="8" cy="8" r="6.75" stroke="currentColor" strokeWidth="1.4" />
+          <path d="M8 7.25V11.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <circle cx="8" cy="4.9" r="0.85" fill="currentColor" />
+        </svg>
+        <p style={styles.chatRecommendationText}>
+          <strong style={styles.chatRecommendationLead}>Recommendation:</strong>{' '}
+          Provide detailed project information in response to each question to generate a more comprehensive, SEO-rich case study draft.
+        </p>
+      </div>
 
       {/* Messages */}
       <div style={styles.messages} role="log" aria-label="Conversation" aria-live="polite">
@@ -575,23 +638,25 @@ function InterviewProgress({ workflowState }: { workflowState: string }) {
   )
 }
 
-function CheckpointPanel({
-  checkpoint, formatted, workflowState, customTemplate, onConfirm, sessionId, onTemplateChange, onCorrect,
+function TemplateSelector({
+  sessionId,
+  customTemplate,
+  onTemplateChange,
+  disabled = false,
+  actionSlot,
+  notice,
 }: {
-  checkpoint: CheckpointData
-  formatted: string
-  workflowState: string
-  customTemplate: string | null
-  onConfirm: () => void
   sessionId: string
+  customTemplate: string | null
   onTemplateChange: (tpl: string | null) => void
-  onCorrect: (correction: string) => void
+  disabled?: boolean
+  actionSlot?: React.ReactNode
+  notice?: { type: 'success' | 'error'; text: string } | null
 }) {
-  const [correctionText, setCorrectionText] = useState('')
   const [uploadingTemplate, setUploadingTemplate] = useState(false)
   const [templateError, setTemplateError] = useState<string | null>(null)
   const templateInputRef = useRef<HTMLInputElement>(null)
-  const canConfirm = checkpoint.ready_to_generate && workflowState === 'awaiting_confirmation'
+  const isLocked = disabled || uploadingTemplate
 
   const handleTemplateUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -610,7 +675,8 @@ function CheckpointPanel({
   }
 
   const handleClearTemplate = async () => {
-    if (!sessionId) return
+    if (!sessionId || isLocked) return
+    setTemplateError(null)
     try {
       await api.clearTemplate(sessionId)
       onTemplateChange(null)
@@ -620,104 +686,147 @@ function CheckpointPanel({
   }
 
   return (
+    <div style={{
+      margin: '0.75rem 0 1rem 0',
+      padding: '0.85rem 1rem',
+      borderRadius: 'var(--radius)',
+      background: 'var(--color-surface)',
+      border: '1px solid var(--color-border)',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '0.5rem',
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+        <div>
+          <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>Case Study Template: </span>
+          <span style={{
+            fontSize: '0.8rem',
+            fontWeight: 600,
+            color: customTemplate ? 'var(--color-brand)' : 'var(--color-success)',
+            background: customTemplate ? 'rgba(0,98,204,0.1)' : 'rgba(25,135,84,0.1)',
+            padding: '0.2rem 0.5rem',
+            borderRadius: 4,
+            marginLeft: 6,
+          }}>
+            {customTemplate ? 'Custom Blueprint (Active)' : 'Default (Jaarvis Standard)'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <label style={{
+            fontSize: '0.8rem',
+            padding: '0.35rem 0.75rem',
+            background: 'var(--color-brand)',
+            color: '#fff',
+            borderRadius: 'var(--radius)',
+            cursor: isLocked ? 'not-allowed' : 'pointer',
+            opacity: isLocked ? 0.65 : 1,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}>
+            {uploadingTemplate ? 'Uploading…' : '📎 Upload Custom Template'}
+            <input
+              ref={templateInputRef}
+              type="file"
+              accept=".md,.markdown,.txt,.docx,.pdf"
+              onChange={handleTemplateUpload}
+              disabled={isLocked}
+              style={{ display: 'none' }}
+            />
+          </label>
+          {customTemplate && (
+            <button
+              onClick={handleClearTemplate}
+              disabled={isLocked}
+              style={{
+                fontSize: '0.8rem',
+                padding: '0.35rem 0.65rem',
+                background: 'transparent',
+                color: 'var(--color-danger)',
+                border: '1px solid var(--color-danger)',
+                borderRadius: 'var(--radius)',
+                cursor: isLocked ? 'not-allowed' : 'pointer',
+                opacity: isLocked ? 0.65 : 1,
+              }}
+            >
+              Reset to Default
+            </button>
+          )}
+          {actionSlot}
+        </div>
+      </div>
+
+      {templateError && (
+        <div style={{ color: 'var(--color-danger)', fontSize: '0.8rem' }}>{templateError}</div>
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          style={{
+            fontSize: '0.8rem',
+            padding: '0.4rem 0.65rem',
+            borderRadius: 4,
+            background: notice.type === 'success' ? 'rgba(25,135,84,0.1)' : 'rgba(220,53,69,0.1)',
+            color: notice.type === 'success' ? 'var(--color-success)' : 'var(--color-danger)',
+          }}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {customTemplate && (
+        <details style={{ marginTop: '0.25rem' }}>
+          <summary style={{ cursor: 'pointer', fontSize: '0.775rem', color: 'var(--color-text-muted)' }}>
+            Preview custom template blueprint ({customTemplate.length} characters)
+          </summary>
+          <pre style={{
+            fontSize: '0.75rem',
+            background: 'var(--color-bg)',
+            padding: '0.5rem',
+            borderRadius: 4,
+            marginTop: 4,
+            maxHeight: 120,
+            overflowY: 'auto',
+            whiteSpace: 'pre-wrap',
+          }}>
+            {customTemplate}
+          </pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+function CheckpointPanel({
+  checkpoint, formatted, workflowState, customTemplate, onConfirm, sessionId, onTemplateChange, onCorrect,
+}: {
+  checkpoint: CheckpointData
+  formatted: string
+  workflowState: string
+  customTemplate: string | null
+  onConfirm: () => void
+  sessionId: string
+  onTemplateChange: (tpl: string | null) => void
+  onCorrect: (correction: string) => void
+}) {
+  const [correctionText, setCorrectionText] = useState('')
+  const canConfirm = checkpoint.ready_to_generate && workflowState === 'awaiting_confirmation'
+
+  return (
     <div style={styles.panelContainer}>
       <h2 style={styles.panelTitle}>Evidence Checkpoint</h2>
       <p style={styles.panelSubtitle}>
         Review the information collected. Confirm it is correct or tell me what needs updating.
       </p>
 
-      {/* Template Selection Box */}
-      <div style={{
-        margin: '0.75rem 0 1rem 0',
-        padding: '0.85rem 1rem',
-        borderRadius: 'var(--radius)',
-        background: 'var(--color-surface)',
-        border: '1px solid var(--color-border)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '0.5rem',
-      }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>Case Study Template: </span>
-            <span style={{
-              fontSize: '0.8rem',
-              fontWeight: 600,
-              color: customTemplate ? 'var(--color-brand)' : 'var(--color-success)',
-              background: customTemplate ? 'rgba(0,98,204,0.1)' : 'rgba(25,135,84,0.1)',
-              padding: '0.2rem 0.5rem',
-              borderRadius: 4,
-              marginLeft: 6,
-            }}>
-              {customTemplate ? 'Custom Blueprint (Active)' : 'Default (Jaarvis Standard)'}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <label style={{
-              fontSize: '0.8rem',
-              padding: '0.35rem 0.75rem',
-              background: 'var(--color-brand)',
-              color: '#fff',
-              borderRadius: 'var(--radius)',
-              cursor: uploadingTemplate ? 'not-allowed' : 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-            }}>
-              {uploadingTemplate ? 'Uploading…' : '📎 Upload Custom Template'}
-              <input
-                ref={templateInputRef}
-                type="file"
-                accept=".md,.markdown,.txt,.docx,.pdf"
-                onChange={handleTemplateUpload}
-                disabled={uploadingTemplate}
-                style={{ display: 'none' }}
-              />
-            </label>
-            {customTemplate && (
-              <button
-                onClick={handleClearTemplate}
-                style={{
-                  fontSize: '0.8rem',
-                  padding: '0.35rem 0.65rem',
-                  background: 'transparent',
-                  color: 'var(--color-danger)',
-                  border: '1px solid var(--color-danger)',
-                  borderRadius: 'var(--radius)',
-                  cursor: 'pointer',
-                }}
-              >
-                Reset to Default
-              </button>
-            )}
-          </div>
-        </div>
-
-        {templateError && (
-          <div style={{ color: 'var(--color-danger)', fontSize: '0.8rem' }}>{templateError}</div>
-        )}
-
-        {customTemplate && (
-          <details style={{ marginTop: '0.25rem' }}>
-            <summary style={{ cursor: 'pointer', fontSize: '0.775rem', color: 'var(--color-text-muted)' }}>
-              Preview custom template blueprint ({customTemplate.length} characters)
-            </summary>
-            <pre style={{
-              fontSize: '0.75rem',
-              background: 'var(--color-bg)',
-              padding: '0.5rem',
-              borderRadius: 4,
-              marginTop: 4,
-              maxHeight: 120,
-              overflowY: 'auto',
-              whiteSpace: 'pre-wrap',
-            }}>
-              {customTemplate}
-            </pre>
-          </details>
-        )}
-      </div>
+      <TemplateSelector
+        sessionId={sessionId}
+        customTemplate={customTemplate}
+        onTemplateChange={onTemplateChange}
+        disabled={workflowState === 'finalised'}
+      />
 
       <div style={styles.checkpointContent} className="markdown-content">
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{formatted}</ReactMarkdown>
@@ -753,16 +862,34 @@ function CheckpointPanel({
 }
 
 function DraftPanel({
-  draft, revisionText, revising, revisionNotice, workflowState, onRevisionChange, onRevise, onDraftUpdate, sessionId,
+  draft,
+  revisionText,
+  revising,
+  revisionNotice,
+  workflowState,
+  customTemplate,
+  regenerating,
+  regenerateNotice,
+  onRevisionChange,
+  onRevise,
+  onDraftUpdate,
+  onTemplateChange,
+  onRegenerate,
+  sessionId,
 }: {
   draft: DraftData
   revisionText: string
   revising: boolean
   revisionNotice: { type: 'success' | 'error'; text: string } | null
   workflowState: string
+  customTemplate: string | null
+  regenerating: boolean
+  regenerateNotice: { type: 'success' | 'error'; text: string } | null
   onRevisionChange: (v: string) => void
   onRevise: () => void
   onDraftUpdate?: (draft: DraftData) => void
+  onTemplateChange: (tpl: string | null) => void
+  onRegenerate: () => void
   sessionId: string
 }) {
   const [showValidation, setShowValidation] = useState(false)
@@ -871,6 +998,7 @@ function DraftPanel({
               <button
                 style={styles.secondaryBtn}
                 onClick={handleStartEdit}
+                disabled={regenerating || revising}
                 title="Directly edit draft content"
               >
                 ✏️ Edit Content
@@ -886,6 +1014,36 @@ function DraftPanel({
           </button>
         </div>
       </div>
+
+      {workflowState !== 'finalised' && (
+        <TemplateSelector
+          sessionId={sessionId}
+          customTemplate={customTemplate}
+          onTemplateChange={onTemplateChange}
+          disabled={regenerating || revising || isEditing}
+          notice={regenerateNotice}
+          actionSlot={(
+            <button
+              style={{
+                ...styles.primaryBtn,
+                padding: '0.35rem 0.75rem',
+                fontSize: '0.8rem',
+                opacity: regenerating || revising || isEditing ? 0.65 : 1,
+                cursor: regenerating || revising || isEditing ? 'not-allowed' : 'pointer',
+              }}
+              onClick={onRegenerate}
+              disabled={regenerating || revising || isEditing}
+              title={
+                customTemplate
+                  ? 'Generate a fresh draft using the active custom template'
+                  : 'Generate a fresh draft using the default template'
+              }
+            >
+              {regenerating ? 'Regenerating…' : '🔄 Regenerate Draft'}
+            </button>
+          )}
+        />
+      )}
 
       {showValidation && (errors.length > 0 || warnings.length > 0 || unconfirmed.length > 0) && (
         <div style={styles.validationPanel} role="region" aria-label="Validation issues">
@@ -1007,13 +1165,13 @@ function DraftPanel({
               placeholder="Describe what you'd like changed (e.g. 'Make the challenge section more specific')"
               rows={2}
               style={{ ...styles.textarea, flex: 1 }}
-              disabled={revising}
+              disabled={revising || regenerating}
               aria-label="Revision instructions"
             />
             <button
               style={styles.primaryBtn}
               onClick={onRevise}
-              disabled={revising || !revisionText.trim()}
+              disabled={revising || regenerating || !revisionText.trim()}
               aria-label="Submit revision request"
             >
               {revising ? 'Revising…' : 'Revise Draft'}
@@ -1084,6 +1242,25 @@ const styles: Record<string, React.CSSProperties> = {
   progressBar: { display: 'flex', gap: '0', padding: '0.5rem 1rem', borderBottom: '1px solid var(--color-border)', background: 'var(--color-surface)', justifyContent: 'space-around' },
   progressStep: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.2rem' },
   progressDot: { width: 10, height: 10, borderRadius: '50%', transition: 'background 0.3s' },
+  chatRecommendation: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: '0.5rem',
+    padding: '0.5rem 1rem',
+    background: '#f3f6fa',
+    borderBottom: '1px solid var(--color-border)',
+    borderLeft: '3px solid var(--color-accent)',
+  },
+  chatRecommendationText: {
+    margin: 0,
+    fontSize: '0.79rem',
+    lineHeight: 1.45,
+    color: 'var(--color-text)',
+  },
+  chatRecommendationLead: {
+    color: 'var(--color-brand)',
+    fontWeight: 600,
+  },
   messages: { flex: 1, overflowY: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' },
   emptyChat: { color: 'var(--color-text-muted)', textAlign: 'center', margin: '2rem auto', fontSize: '0.875rem' },
   messageRow: { display: 'flex' },

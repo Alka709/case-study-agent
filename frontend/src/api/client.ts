@@ -107,8 +107,11 @@ export const api = {
     }>('POST', `/sessions/${sessionId}/checkpoint/correct`, { correction }),
 
   // Generation
-  generate: (sessionId: string) =>
-    request<{ message: string; workflow_state: string; draft: import('../types').DraftData }>('POST', `/sessions/${sessionId}/generate`),
+  generate: (sessionId: string, force = false) =>
+    request<{ message: string; workflow_state: string; draft: import('../types').DraftData }>(
+      'POST',
+      `/sessions/${sessionId}/generate${force ? '?force=true' : ''}`,
+    ),
 
   getDraft: (sessionId: string) =>
     request<{ draft: import('../types').DraftData; workflow_state: string }>('GET', `/sessions/${sessionId}/draft`),

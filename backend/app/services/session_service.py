@@ -350,21 +350,12 @@ class SessionService:
             return {"draft": None, "updated_fields": [], "workflow_state": session.workflow_state}
 
         if save_history:
-            history = list(session.draft_history or [])
-            entry: dict[str, Any] = {
-                "version": len(history) + 1,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "draft": session.draft,
-                "traditional_seo_assessment": session.traditional_seo_assessment,
-                "action": history_action,
-            }
-            if recommendations_addressed is not None:
-                entry["recommendations_addressed"] = recommendations_addressed
-            if user_instructions is not None:
-                entry["user_instructions"] = user_instructions
-            history.append(entry)
-            session.draft_history = history
-            flag_modified(session, "draft_history")
+            self._archive_draft_to_history(
+                session,
+                action=history_action,
+                recommendations_addressed=recommendations_addressed,
+                user_instructions=user_instructions,
+            )
 
         updated_fields: list[str] = []
         correction_text = (user_instructions if user_instructions is not None else revision_instructions).strip()
@@ -464,11 +455,38 @@ class SessionService:
     # Generation
     # -----------------------------------------------------------------
 
+    def _archive_draft_to_history(
+        self,
+        session: CaseStudySession,
+        action: str,
+        **extra: Any,
+    ) -> None:
+        """Archive the current draft and its SEO assessment into draft_history."""
+        if not session.draft:
+            return
+        history = list(session.draft_history or [])
+        entry: dict[str, Any] = {
+            "version": len(history) + 1,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "draft": session.draft,
+            "traditional_seo_assessment": session.traditional_seo_assessment,
+            "action": action,
+        }
+        for key, val in extra.items():
+            if val is not None:
+                entry[key] = val
+        history.append(entry)
+        session.draft_history = history
+        flag_modified(session, "draft_history")
+
     async def generate(self, session: CaseStudySession) -> dict:
-        """Trigger case study generation.  Called explicitly by the API."""
+        """Trigger case study generation (initial or forced regeneration). Called explicitly by the API."""
         if not session.checkpoint_confirmed and session.workflow_state != WorkflowState.GENERATING.value:
             raise ValueError("Checkpoint must be confirmed before generating.")
+        if session.workflow_state == WorkflowState.FINALISED.value:
+            raise ValueError("Cannot regenerate a finalised case study.")
 
+        previous_state = session.workflow_state
         session.workflow_state = WorkflowState.GENERATING.value
         session.project_data = confirm_all_populated_fields(session.project_data)
         flag_modified(session, "project_data")
@@ -491,12 +509,36 @@ class SessionService:
 
         await self.db.commit()
 
-        draft = await generate_case_study(
-            project_data=session.project_data,
-            seo_config=session.seo_config or {},
-            conversation_history=session.conversation_history,
-            custom_template=session.custom_template,
-        )
+        try:
+            draft = await generate_case_study(
+                project_data=session.project_data,
+                seo_config=session.seo_config or {},
+                conversation_history=session.conversation_history,
+                custom_template=session.custom_template,
+            )
+        except Exception:
+            if session.draft:
+                session.workflow_state = (
+                    previous_state
+                    if previous_state in {WorkflowState.DRAFT_READY.value, WorkflowState.REVISION.value}
+                    else WorkflowState.DRAFT_READY.value
+                )
+            elif previous_state != WorkflowState.GENERATING.value:
+                session.workflow_state = previous_state
+            else:
+                session.workflow_state = WorkflowState.AWAITING_CONFIRMATION.value
+            await self.db.commit()
+            raise
+
+        if session.draft:
+            self._archive_draft_to_history(
+                session,
+                action="regenerated",
+                custom_template_used=bool(session.custom_template),
+            )
+            session.traditional_seo_assessment = None
+            flag_modified(session, "traditional_seo_assessment")
+
         session.draft = draft
         session.workflow_state = WorkflowState.DRAFT_READY.value
         flag_modified(session, "draft")
