@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import get_settings
@@ -21,10 +22,36 @@ def _ensure_data_dir(url: str) -> None:
             p.parent.mkdir(parents=True, exist_ok=True)
 
 
+def configure_sqlite_engine(target_engine: AsyncEngine) -> None:
+    """Attach concurrency-safe SQLite PRAGMAs (WAL + busy_timeout) to an async engine."""
+    @event.listens_for(target_engine.sync_engine, "connect")
+    def _set_sqlite_pragmas(dbapi_conn, _connection_record) -> None:
+        cursor = dbapi_conn.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=15000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+
+def create_configured_engine(url: str) -> AsyncEngine:
+    """Create an async SQLAlchemy engine configured for SQLite concurrency or Postgres."""
+    is_sqlite = url.startswith("sqlite")
+    kwargs: dict = {"echo": False}
+    if is_sqlite:
+        kwargs["connect_args"] = {"timeout": 30}
+    created = create_async_engine(url, **kwargs)
+    if is_sqlite:
+        configure_sqlite_engine(created)
+    return created
+
+
 settings = get_settings()
 _ensure_data_dir(settings.database_url)
 
-engine = create_async_engine(settings.database_url, echo=False)
+engine = create_configured_engine(settings.database_url)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 
@@ -60,4 +87,5 @@ async def init_db() -> None:
     """Create all tables on startup and apply migrations."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(_run_migrations)
+        if settings.database_url.startswith("sqlite"):
+            await conn.run_sync(_run_migrations)

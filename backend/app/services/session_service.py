@@ -11,9 +11,12 @@ This is the top-level orchestrator.  It handles:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +45,19 @@ from app.services.seo.seo_service import suggest_keywords
 from app.services.workflow import WorkflowState, can_checkpoint, can_generate, transition
 
 logger = logging.getLogger(__name__)
+
+_session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+@asynccontextmanager
+async def session_lock(session_id: str) -> AsyncIterator[None]:
+    """Serialize mutating operations for the same session_id within this process."""
+    lock = _session_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _session_locks[session_id] = lock
+    async with lock:
+        yield
 
 CONFIRMATION_SIGNALS = {
     "yes", "yes please", "proceed", "confirmed", "confirm", "go ahead",
@@ -77,6 +93,17 @@ class SessionService:
             select(CaseStudySession).where(CaseStudySession.id == session_id)
         )
         return result.scalar_one_or_none()
+
+    @asynccontextmanager
+    async def locked_session(self, session_id: str) -> AsyncIterator[Optional[CaseStudySession]]:
+        """Acquire the per-session lock and load a fresh session row from the DB."""
+        async with session_lock(session_id):
+            result = await self.db.execute(
+                select(CaseStudySession)
+                .where(CaseStudySession.id == session_id)
+                .execution_options(populate_existing=True)
+            )
+            yield result.scalar_one_or_none()
 
     async def list_sessions(self) -> list[CaseStudySession]:
         result = await self.db.execute(
@@ -556,7 +583,7 @@ class SessionService:
         content: bytes,
     ) -> dict:
         """Process an uploaded document and merge extracted info."""
-        text = extract_text(filename, content)
+        text = await asyncio.to_thread(extract_text, filename, content)
         if not text.strip():
             return {"message": "No text could be extracted from the document.", "updated_fields": []}
 
@@ -564,9 +591,10 @@ class SessionService:
 
         if is_audit:
             audit_issues = extract_seo_audit_issues(text)
-            seo_config = session.seo_config or {}
+            seo_config = dict(session.seo_config or {})
             seo_config["audit_issues"] = audit_issues
             session.seo_config = seo_config
+            flag_modified(session, "seo_config")
 
             doc_meta = {
                 "filename": filename,
@@ -576,6 +604,7 @@ class SessionService:
             docs = list(session.uploaded_documents or [])
             docs.append(doc_meta)
             session.uploaded_documents = docs
+            flag_modified(session, "uploaded_documents")
             await self.db.commit()
             return {
                 "message": f"SEO audit report '{filename}' processed. {len(audit_issues.get('site_wide', []))} issues identified.",
@@ -597,6 +626,8 @@ class SessionService:
             {k: v for k, v in updates.items() if v and v != "__declined__"},
             source=filename,
         )
+        flag_modified(session, "project_data")
+        flag_modified(session, "interview_progress")
 
         doc_meta = {
             "filename": filename,
@@ -607,6 +638,7 @@ class SessionService:
         docs = list(session.uploaded_documents or [])
         docs.append(doc_meta)
         session.uploaded_documents = docs
+        flag_modified(session, "uploaded_documents")
         await self.db.commit()
 
         return {

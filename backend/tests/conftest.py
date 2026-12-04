@@ -9,12 +9,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 # Set a dummy key before importing app so the config validator passes
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-dummy-key-for-testing")
 
-from app.core.database import Base, get_db
+from app.core.database import Base, create_configured_engine, get_db
 from app.main import app
 
 _HERE = os.path.dirname(__file__)
@@ -26,7 +26,7 @@ TEST_DB_URL = f"sqlite+aiosqlite:///{_TEST_DB_PATH}"
 @pytest_asyncio.fixture
 async def _engine():
     """Create a fresh async engine per test."""
-    engine = create_async_engine(TEST_DB_URL, echo=False)
+    engine = create_configured_engine(TEST_DB_URL)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield engine

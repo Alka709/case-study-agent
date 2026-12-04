@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from pathlib import Path
 
 from app.core.database import get_db
-from app.services.session_service import SessionService
+from app.services.session_service import SessionService, session_lock
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -75,11 +77,11 @@ async def update_title(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     svc = SessionService(db)
-    session = await svc.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    await svc.update_session_title(session, request.title)
-    return {"id": session_id, "title": request.title}
+    async with svc.locked_session(session_id) as session:
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        await svc.update_session_title(session, request.title)
+        return {"id": session_id, "title": request.title}
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_200_OK)
@@ -88,10 +90,11 @@ async def delete_session(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     svc = SessionService(db)
-    deleted = await svc.delete_session(session_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    return {"deleted": True}
+    async with session_lock(session_id):
+        deleted = await svc.delete_session(session_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"deleted": True}
 
 
 class SetTemplateRequest(BaseModel):
@@ -104,11 +107,6 @@ async def upload_template(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    svc = SessionService(db)
-    session = await svc.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found.")
-
     ext = Path(file.filename or "").suffix.lower()
     allowed = {".txt", ".md", ".markdown", ".docx", ".pdf"}
     if ext not in allowed:
@@ -119,16 +117,20 @@ async def upload_template(
 
     content = await file.read()
     from app.services.document_processor import extract_text
-    extracted = extract_text(file.filename or "template.txt", content)
+    extracted = await asyncio.to_thread(extract_text, file.filename or "template.txt", content)
     if not extracted.strip():
         raise HTTPException(status_code=400, detail="Could not extract any text from uploaded template.")
 
-    session.custom_template = extracted.strip()
-    await db.commit()
-    return {
-        "message": "Custom template uploaded successfully.",
-        "custom_template": session.custom_template,
-    }
+    svc = SessionService(db)
+    async with svc.locked_session(session_id) as session:
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        session.custom_template = extracted.strip()
+        await db.commit()
+        return {
+            "message": "Custom template uploaded successfully.",
+            "custom_template": session.custom_template,
+        }
 
 
 @router.post("/{session_id}/template")
@@ -138,16 +140,16 @@ async def set_template(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     svc = SessionService(db)
-    session = await svc.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found.")
+    async with svc.locked_session(session_id) as session:
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found.")
 
-    session.custom_template = request.template.strip() if request.template else None
-    await db.commit()
-    return {
-        "message": "Custom template updated." if session.custom_template else "Reverted to default template.",
-        "custom_template": session.custom_template,
-    }
+        session.custom_template = request.template.strip() if request.template else None
+        await db.commit()
+        return {
+            "message": "Custom template updated." if session.custom_template else "Reverted to default template.",
+            "custom_template": session.custom_template,
+        }
 
 
 @router.delete("/{session_id}/template")
@@ -156,10 +158,10 @@ async def clear_template(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     svc = SessionService(db)
-    session = await svc.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found.")
+    async with svc.locked_session(session_id) as session:
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found.")
 
-    session.custom_template = None
-    await db.commit()
-    return {"message": "Reverted to default template.", "custom_template": None}
+        session.custom_template = None
+        await db.commit()
+        return {"message": "Reverted to default template.", "custom_template": None}

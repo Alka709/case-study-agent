@@ -250,3 +250,115 @@ async def test_upload_custom_template_and_regenerate_draft(client, db_session):
     await db_session.commit()
     fin_res = await client.post(f"/api/v1/sessions/{session.id}/generate?force=true")
     assert fin_res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_sqlite_wal_and_busy_timeout_configured(_engine):
+    """Configured SQLite engine enables WAL journal mode and busy_timeout."""
+    from sqlalchemy import text
+
+    async with _engine.connect() as conn:
+        mode = (await conn.execute(text("PRAGMA journal_mode"))).scalar()
+        timeout = (await conn.execute(text("PRAGMA busy_timeout"))).scalar()
+
+    assert str(mode).lower() == "wal"
+    assert int(timeout) == 15000
+
+
+@pytest.mark.asyncio
+async def test_concurrent_multi_user_sessions_succeed_without_lock_errors(client):
+    """Multiple concurrent users creating and messaging distinct sessions never hit SQLite lock errors."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    async def fake_process_message(self, *, user_message, project_data, interview_progress, **_kwargs):
+        await asyncio.sleep(0.02)
+        return {
+            "project_data": project_data,
+            "interview_progress": interview_progress,
+            "last_question": "Next question?",
+            "last_topic": "project_overview",
+            "new_workflow_state": "interviewing",
+            "reply": f"Ack: {user_message}",
+        }
+
+    with (
+        patch(
+            "app.services.interview_engine.InterviewEngine.generate_greeting",
+            new_callable=AsyncMock,
+            return_value="Welcome! What is the project name?",
+        ),
+        patch(
+            "app.services.interview_engine.InterviewEngine.process_message",
+            new=fake_process_message,
+        ),
+    ):
+        created = await asyncio.gather(
+            *[client.post("/api/v1/sessions/", json={"title": f"User {i}"}) for i in range(8)]
+        )
+        assert all(r.status_code == 201 for r in created)
+        session_ids = [r.json()["session"]["id"] for r in created]
+
+        msg_responses = await asyncio.gather(
+            *[
+                client.post(
+                    f"/api/v1/sessions/{sid}/messages/",
+                    json={"message": f"Update from user {idx}"},
+                )
+                for idx, sid in enumerate(session_ids)
+            ]
+        )
+
+    assert all(r.status_code == 200 for r in msg_responses)
+    for idx, sid in enumerate(session_ids):
+        sess = (await client.get(f"/api/v1/sessions/{sid}")).json()
+        user_msgs = [m["content"] for m in sess["conversation_history"] if m["role"] == "user"]
+        assert user_msgs == [f"Update from user {idx}"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_same_session_requests_do_not_lose_updates(client):
+    """Overlapping requests to the same session_id are serialized so neither update is lost."""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    async def fake_process_message(self, *, user_message, project_data, interview_progress, **_kwargs):
+        await asyncio.sleep(0.05)
+        return {
+            "project_data": project_data,
+            "interview_progress": interview_progress,
+            "last_question": "Follow-up?",
+            "last_topic": "client_background",
+            "new_workflow_state": "interviewing",
+            "reply": f"Reply to: {user_message}",
+        }
+
+    with (
+        patch(
+            "app.services.interview_engine.InterviewEngine.generate_greeting",
+            new_callable=AsyncMock,
+            return_value="Welcome! What is the project name?",
+        ),
+        patch(
+            "app.services.interview_engine.InterviewEngine.process_message",
+            new=fake_process_message,
+        ),
+    ):
+        create_res = await client.post("/api/v1/sessions/", json={"title": "Concurrent Same Session"})
+        assert create_res.status_code == 201
+        session_id = create_res.json()["session"]["id"]
+
+        r1, r2 = await asyncio.gather(
+            client.post(f"/api/v1/sessions/{session_id}/messages/", json={"message": "First detail"}),
+            client.post(f"/api/v1/sessions/{session_id}/messages/", json={"message": "Second detail"}),
+        )
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+
+    sess = (await client.get(f"/api/v1/sessions/{session_id}")).json()
+    user_msgs = [m["content"] for m in sess["conversation_history"] if m["role"] == "user"]
+    assistant_msgs = [m["content"] for m in sess["conversation_history"] if m["role"] == "assistant"]
+    assert sorted(user_msgs) == ["First detail", "Second detail"]
+    assert any("Reply to: First detail" == m for m in assistant_msgs)
+    assert any("Reply to: Second detail" == m for m in assistant_msgs)

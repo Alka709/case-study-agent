@@ -20,12 +20,7 @@ async def upload_document(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    svc = SessionService(db)
-    session = await svc.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found.")
-
-    # Validate file type
+    # Validate file type and read bytes before taking the session lock
     from pathlib import Path
     ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -42,8 +37,12 @@ async def upload_document(
             detail=f"File exceeds the 10 MB size limit.",
         )
 
-    result = await svc.process_document(session, file.filename or "document", content)
-    return result
+    svc = SessionService(db)
+    async with svc.locked_session(session_id) as session:
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        result = await svc.process_document(session, file.filename or "document", content)
+        return result
 
 
 @router.get("/")
