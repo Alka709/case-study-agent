@@ -23,6 +23,7 @@ A concise 2–3 sentence overview placed immediately after the H1 heading, stati
 ---
 
 ## 3. The Challenge (The Problem Before Jaarvis)
+*(You may tailor H2/H3 subheadings to weave in target or secondary keywords naturally, e.g. `## The Challenge: [Keyword]` or focused `###` subheadings.)*
 - Describe the concrete operational friction, manual workaround, legacy constraint, or growth ceiling the client faced.
 - State the commercial risk or cost of leaving the problem unsolved.
 - Avoid vague statements like "they needed digital transformation"; detail the exact workflow that was failing.

@@ -214,16 +214,82 @@ def find_missing_quantitative_metrics(content: str, project_data: Optional[dict]
     return missing
 
 
+def _normalize_kw_text(text: str) -> str:
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text or "")
+    cleaned = re.sub(r"[-–—/]+", " ", cleaned)
+    cleaned = re.sub(r"[^\w\s]", " ", cleaned)
+    return " ".join(cleaned.lower().split())
+
+
+def collect_keyword_grounding_issues(
+    content: str,
+    seo_metadata: Optional[dict],
+) -> list[str]:
+    """Check deterministically whether primary/secondary keywords appear in body and subheadings."""
+    if not seo_metadata or not content:
+        return []
+
+    issues: list[str] = []
+    norm_full = _normalize_kw_text(content)
+    h1_matches = re.findall(r"^#\s+(.+)$", content, re.MULTILINE)
+    subheadings = re.findall(r"^#{2,3}\s+(.+)$", content, re.MULTILINE)
+    norm_subheadings = [_normalize_kw_text(h) for h in subheadings]
+
+    primary_kw = str(seo_metadata.get("primary_keyword") or "").strip()
+    norm_primary = _normalize_kw_text(primary_kw)
+    if norm_primary:
+        if h1_matches and not any(norm_primary in _normalize_kw_text(h) for h in h1_matches):
+            issues.append(f"Primary keyword '{primary_kw}' is missing from the # H1 heading.")
+        # Check body occurrences (beyond just title)
+        body_after_h1 = re.sub(r"^#\s+.+$", "", content, count=1, flags=re.MULTILINE)
+        body_norm = _normalize_kw_text(body_after_h1)
+        body_count = len(re.findall(rf"\b{re.escape(norm_primary)}\b", body_norm))
+        if body_count < 2:
+            issues.append(
+                f"Primary keyword '{primary_kw}' appears only {body_count} time(s) in body text — "
+                "include it naturally in the Executive Summary opening and body sections (2–4 total occurrences)."
+            )
+
+    sec_kws = [str(k).strip() for k in (seo_metadata.get("secondary_keywords") or []) if str(k).strip()]
+    for sec in sec_kws:
+        norm_sec = _normalize_kw_text(sec)
+        if norm_sec and norm_sec not in norm_full:
+            issues.append(
+                f"Secondary keyword '{sec}' is missing from the draft — "
+                "weave it naturally into body prose or a relevant ## H2 / ### H3 subheading where factually supported."
+            )
+
+    if sec_kws:
+        has_sec_heading = any(
+            _normalize_kw_text(sec) in h
+            for sec in sec_kws
+            for h in norm_subheadings
+            if _normalize_kw_text(sec)
+        )
+        if not has_sec_heading and subheadings:
+            issues.append(
+                f"Include at least one secondary keyword ({', '.join(sec_kws[:2])}) naturally in a ## H2 or ### H3 subheading."
+            )
+    elif norm_primary and subheadings and not any(norm_primary in h for h in norm_subheadings):
+        issues.append(f"Include primary keyword '{primary_kw}' naturally in at least one ## H2 subheading.")
+
+    return issues
+
+
 def collect_deterministic_grounding_issues(
     content: str,
     project_data: Optional[dict] = None,
+    seo_metadata: Optional[dict] = None,
 ) -> list[str]:
-    """Collect deterministic grounding, brand, and spelling issues for post-generation review."""
+    """Collect deterministic grounding, brand, spelling, and keyword issues for post-generation review."""
     tmp = ValidationResult()
     _check_banned_words(content, tmp)
     _check_australian_english(content, tmp)
     _check_fabrication_risk({"content": content}, tmp, project_data=project_data)
-    return list(tmp.warnings)
+    issues = list(tmp.warnings)
+    if seo_metadata is not None:
+        issues.extend(collect_keyword_grounding_issues(content, seo_metadata))
+    return issues
 
 
 def _check_fabrication_risk(

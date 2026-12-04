@@ -288,7 +288,11 @@ async def _verify_and_ground_draft(
         return content
 
     facts = _format_project_facts(project_data)
-    det_issues = collect_deterministic_grounding_issues(content, project_data=project_data)
+    det_issues = collect_deterministic_grounding_issues(
+        content,
+        project_data=project_data,
+        seo_metadata=seo_metadata,
+    )
     det_section = (
         "\nDeterministic Issues Detected:\n" + "\n".join(f"- {iss}" for iss in det_issues)
         if det_issues
@@ -504,7 +508,7 @@ Map the collected project data accurately into the sections and structure reques
     sec_kw_display = ", ".join(sec_kws) if sec_kws else "none specified"
     sec_kw_instruction = (
         f"- Secondary keywords: {sec_kw_display}\n"
-        f"  - Naturally weave EACH listed secondary keyword into relevant Challenge, Solution, Architecture sections, or an appropriate subheading (## H2 / ### H3) ONLY where factually supported by Project Data (never force unrelated keywords or fabricate capabilities)."
+        f"  - Naturally weave EACH listed secondary keyword into relevant body paragraphs (Challenge, Solution, Architecture, or Results) AND integrate at least one secondary keyword naturally into a ## H2 or ### H3 subheading where factually supported by Project Data (never force unrelated keywords or fabricate capabilities)."
         if sec_kws
         else ""
     )

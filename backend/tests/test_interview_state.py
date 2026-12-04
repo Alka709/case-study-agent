@@ -439,3 +439,13 @@ async def test_semantic_proceed_to_checkpoint_readies_checkpoint_without_keyword
     assert "_proceed_to_checkpoint" not in out["project_data"]
     cp = generate_checkpoint(out["project_data"], out["interview_progress"], {})
     assert cp["ready_to_generate"] is True
+
+
+def test_seo_keywords_prompt_requests_tailored_examples():
+    """Verify seo_keywords topic intent and fallback instruct proposing concrete examples."""
+    from app.services.interview_engine import TOPIC_INTENTS, _FALLBACK_QUESTIONS
+
+    intent = TOPIC_INTENTS["seo_keywords"].lower()
+    fallback = _FALLBACK_QUESTIONS["seo_keywords"].lower()
+    assert "suggest 2" in intent and "example" in intent
+    assert "e.g." in fallback or "custom software development" in fallback

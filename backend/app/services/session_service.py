@@ -473,9 +473,11 @@ class SessionService:
         session.project_data = confirm_all_populated_fields(session.project_data)
         flag_modified(session, "project_data")
 
-        # Sync primary_keyword from interview seo_keywords into seo_config if not already set
+        # Sync interview seo_keywords into seo_config unless user explicitly overrode SEO settings
         seo_cfg = dict(session.seo_config or {})
-        if not seo_cfg.get("primary_keyword") and session.project_data.get("seo_keywords"):
+        if session.project_data.get("seo_keywords") and (
+            not seo_cfg.get("primary_keyword") or seo_cfg.get("keyword_source") == "interview"
+        ):
             raw_kws = session.project_data["seo_keywords"]
             if raw_kws and raw_kws not in {"__declined__", "none", "n/a"}:
                 from app.services.seo.seo_service import _clean_keyword_list
@@ -483,8 +485,7 @@ class SessionService:
                 if parts:
                     seo_cfg["primary_keyword"] = parts[0]
                     seo_cfg["keyword_source"] = "interview"
-                    if len(parts) > 1 and not seo_cfg.get("secondary_keywords"):
-                        seo_cfg["secondary_keywords"] = parts[1:4]
+                    seo_cfg["secondary_keywords"] = parts[1:4] if len(parts) > 1 else []
                     session.seo_config = seo_cfg
                     flag_modified(session, "seo_config")
 

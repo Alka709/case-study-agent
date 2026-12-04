@@ -390,3 +390,43 @@ async def test_prompt_forbids_invented_quote_attribution_and_rejected_alternativ
 
     assert "NEVER invent a speaker title or role" in prompt
     assert "OMIT any comparison against rejected alternatives" in prompt
+
+
+async def test_keyword_grounding_triggers_repair_and_syncs_interview_keywords():
+    """Missing primary/secondary keywords in body or subheadings deterministically trigger repair."""
+    from app.services.generation import generate_case_study
+
+    project = _make_full_project()
+    project["seo_keywords"] = "Custom Logistics Software, Logistics Workflow Automation"
+    seo_cfg = {"primary_keyword": "Custom Logistics Software", "secondary_keywords": ["Logistics Workflow Automation"]}
+    repaired_md = (
+        MOCK_DRAFT.replace(
+            "# Custom Software for Melbourne Logistics Co | Jaarvis Case Study",
+            "# Custom Logistics Software | Jaarvis Case Study",
+        )
+        .replace(
+            "## The Solution & Delivery",
+            "## The Solution & Delivery: Logistics Workflow Automation",
+        )
+        .replace(
+            "Jaarvis built a web-based order management system using Python and PostgreSQL.",
+            "Jaarvis built Custom Logistics Software using Python and PostgreSQL to power Logistics Workflow Automation.",
+        )
+    )
+
+    with (
+        patch(
+            "app.services.generation.chat_completion",
+            new_callable=AsyncMock,
+            side_effect=[MOCK_DRAFT, repaired_md],
+        ) as mock_chat,
+        patch(
+            "app.services.llm_client.structured_extraction",
+            new_callable=AsyncMock,
+            return_value={"status": "pass"},
+        ),
+    ):
+        res = await generate_case_study(project, seo_cfg, [])
+
+    assert mock_chat.await_count == 2
+    assert "Logistics Workflow Automation" in res["content"]

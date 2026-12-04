@@ -120,7 +120,7 @@ def generate_checkpoint(
     kw_source = seo_config.get("keyword_source", "not set")
     secondary_kws = list(seo_config.get("secondary_keywords", []))
 
-    if not primary_kw and project_data.get("seo_keywords"):
+    if (not primary_kw or kw_source == "interview") and project_data.get("seo_keywords"):
         raw_keywords = project_data["seo_keywords"]
         if raw_keywords and raw_keywords not in {"__declined__", "none", "n/a"}:
             from app.services.seo.seo_service import _clean_keyword_list
@@ -128,7 +128,7 @@ def generate_checkpoint(
             if parts:
                 primary_kw = parts[0]
                 kw_source = "interview"
-                if len(parts) > 1 and not secondary_kws:
+                if len(parts) > 1 and (not secondary_kws or seo_config.get("keyword_source") == "interview"):
                     secondary_kws = parts[1:4]
 
     seo_section = {

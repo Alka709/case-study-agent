@@ -245,3 +245,33 @@ def test_sparse_project_accepts_400_to_600_word_draft_without_warning():
     )
     result = validate_case_study(draft, seo, project_data=sparse_project)
     assert not any("word count" in w.lower() for w in result.warnings)
+
+
+def test_collect_keyword_grounding_issues_flags_missing_body_and_subheadings():
+    """Deterministic keyword check flags missing secondary keywords and missing keyword subheadings."""
+    from app.services.validation import collect_keyword_grounding_issues
+
+    draft = (
+        "# AI Customer Support Automation | Jaarvis Case Study\n\n"
+        "## Executive Summary\n\n"
+        "Jaarvis built AI Customer Support Automation for a SaaS company.\n\n"
+        "## The Challenge\n\n"
+        "Manual workflows slowed response times."
+    )
+    seo_meta = {
+        "primary_keyword": "AI Customer Support Automation",
+        "secondary_keywords": ["AI Solutions Australia"],
+    }
+    issues = collect_keyword_grounding_issues(draft, seo_meta)
+    assert any("body text" in i for i in issues)
+    assert any("AI Solutions Australia" in i for i in issues)
+    assert any("subheading" in i.lower() for i in issues)
+
+    fixed_draft = (
+        "# AI Customer Support Automation | Jaarvis Case Study\n\n"
+        "## Executive Summary\n\n"
+        "Jaarvis built AI Customer Support Automation for a SaaS company.\n\n"
+        "## The Solution: AI Solutions Australia\n\n"
+        "Using AI Customer Support Automation from AI Solutions Australia streamlined support."
+    )
+    assert collect_keyword_grounding_issues(fixed_draft, seo_meta) == []

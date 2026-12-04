@@ -92,8 +92,11 @@ TOPIC_INTENTS: dict[str, str] = {
         "Do NOT ask for screenshots, diagrams, or document uploads. This is optional."
     ),
     "seo_keywords": (
-        "Ask whether there are specific SEO keywords or service lines this case study should target. "
-        "This is optional — the agent can suggest keywords if none are provided."
+        "Do NOT ask generically 'Are there any SEO keywords you want to target?'. "
+        "Instead, look at the client's industry, solution, and location already collected, suggest 2–3 concrete "
+        "primary and secondary keyword examples tailored to this exact project (e.g. a main service/solution "
+        "phrase plus a secondary capability or region phrase), and invite the user to confirm those examples, "
+        "adjust them, or share their own target keywords. This is optional."
     ),
 }
 
@@ -451,7 +454,7 @@ _FALLBACK_QUESTIONS: dict[str, str] = {
     "solution_description": "What did Jaarvis actually design, build, or implement for the client?",
     "key_functionalities": "Which specific features, modules, or workflows were delivered as part of the solution?",
     "tech_stack": "What technologies, platforms, integrations, or tools were used to build the solution?",
-    "seo_keywords": "Are there specific SEO keywords or service lines this case study should target?",
+    "seo_keywords": "Based on the solution and industry you shared, target keywords might look like a core service phrase (e.g. 'custom software development') alongside a specific capability or region phrase—which primary and secondary SEO keywords would you like to target, or would you like to use suggestions like those?",
     "results_quantitative": "Are there any measurable, quantifiable outcomes or metrics resulting from the solution?",
     "results_qualitative": "Could you share any qualitative improvements—such as faster workflows, reliability gains, or team feedback—resulting from the solution?",
     "client_feedback": "Is there an approved client quote or testimonial we can include, or should we omit it?",
